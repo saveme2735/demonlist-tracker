@@ -1,0 +1,20 @@
+@echo off
+setlocal
+chcp 65001 >nul
+set "PYTHONUTF8=1"
+set "PYEXE="
+where.exe py.exe >nul 2>nul
+if not errorlevel 1 (
+    py.exe -3 "%~dp0sync.py" %*
+    goto finish
+)
+for /f "usebackq delims=" %%D in (`powershell.exe -NoProfile -Command "try { (Get-AppxPackage -Name 'OpenAI.CodexPrimaryRuntime*' -ErrorAction Stop | Select-Object -First 1).InstallLocation } catch {}"`) do (
+    if exist "%%D\dependencies\python\python.exe" set "PYEXE=%%D\dependencies\python\python.exe"
+)
+if not defined PYEXE if exist "%USERPROFILE%\python\python.exe" set "PYEXE=%USERPROFILE%\python\python.exe"
+if not defined PYEXE set "PYEXE=python.exe"
+"%PYEXE%" "%~dp0sync.py" %*
+:finish
+set "RESULT=%ERRORLEVEL%"
+if "%~1"=="" pause
+exit /b %RESULT%

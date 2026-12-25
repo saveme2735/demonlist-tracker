@@ -179,9 +179,15 @@ def commands(level):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("file", nargs="?", type=Path, default=DEFAULT_FILE,
-                        help="Путь к файлу levels.json")
-    path = parser.parse_args().file.resolve()
+    parser.add_argument("file", nargs="?", type=Path,
+                        help="Путь к demonlist.sqlite3 или levels.json")
+    selected = parser.parse_args().file
+    from sources import DB_NAME
+    database = DEFAULT_FILE.parent / DB_NAME
+    path = (selected or (database if database.is_file() else DEFAULT_FILE)).resolve()
+    if path.suffix in (".sqlite3", ".sqlite", ".db"):
+        from browse import run
+        return run(path)
     version = path.stat().st_mtime_ns if path.is_file() else None
     levels, cache = load_source(path)
     if not levels:

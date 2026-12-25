@@ -298,14 +298,14 @@ def download(api, db, levels, output):
     export(output, (format_level(level, cached(level["id"]), countries) for level in levels))
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--limit", type=int, help="Скачать первые N уровней")
     selection.add_argument("--positions", type=int, nargs="+", help="Выбрать позиции, например 1 8 173")
     parser.add_argument("--out", type=Path, help="Папка результата")
     parser.add_argument("--fresh", action="store_true", help="Начать заново, без сохранённого прогресса")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.limit is not None and args.limit < 1:
         parser.error("--limit должен быть положительным")
     subset = args.limit is not None or args.positions is not None
