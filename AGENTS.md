@@ -9,7 +9,8 @@
 ## Что уже работает
 
 - `download.cmd` запускает `demonlist.py` для выгрузки Global Demonlist. Обычный запуск сохраняет результат в `data/levels.json`, `data/levels.csv` и `data/records.csv`.
-- `sync.cmd` объединяет Global, Pointercrate и AREDL в `data/demonlist.sqlite3`. Эту базу открывает `console.cmd`. Если её ещё нет, консоль читает `data/levels.json` или доступные записи незавершённой выгрузки Global.
+- `sync.cmd` объединяет Global, Pointercrate и AREDL в `data/demonlist.sqlite3`. Загрузка и синхронизация остаются на Python.
+- В ветке `cpp-console` команда `console.cmd` запускает приложение на C++17 из `build/demonlist-console.exe`. Исходники находятся в `native/`. Для сборки и пересборки используйте `build-console.cmd`. Консоль читает SQLite только в режиме чтения. Если базы ещё нет, она открывает `data/levels.json` или доступные записи незавершённой выгрузки Global.
 - `sample/levels.json` содержит тестовую выборку. Её можно открыть явно. Позиция последнего уровня в выборке не равна количеству уровней.
 - `data/.demonlist-progress.sqlite3` — временный файл возобновления загрузки. Загрузчик удаляет его после успешного экспорта. Постоянную базу игроков и историю хранить отдельно от него.
 - Инструкции по запуску находятся в `README.md`, тесты — в `test_demonlist.py` и `test_database.py`.

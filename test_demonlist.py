@@ -1,14 +1,17 @@
 import csv
 import io
 import json
+import shutil
 import sqlite3
+import subprocess
+import threading
 import tempfile
 import unittest
 from contextlib import closing, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import console
+from console_test_support import EXE, run_console
 import demonlist as dl
 
 
@@ -34,45 +37,55 @@ class ExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "levels.json"
             path.write_text(json.dumps(levels), encoding="utf-8")
-            inputs = ["level The Golden", "level acu", "exit"]
-            with patch("sys.argv", ["program", str(path)]), redirect_stdout(io.StringIO()), \
-                    patch("builtins.input", side_effect=inputs) as ask:
-                console.main()
-        prompts = [call.args[0].strip() for call in ask.call_args_list]
-        self.assertEqual(prompts[1:], ["The Golden >", "Acu >"])
+            output = run_console(path, "level The Golden", "level acu")
+        self.assertIn("The Golden >", output)
+        self.assertIn("Acu >", output)
+        self.assertNotIn("Level not found", output)
 
     def test_console_reads_download_and_switches_to_json(self):
-        self.assertEqual(console.DEFAULT_FILE, dl.DATA_DIR / "levels.json")
+        # The executable locates data/ relative to its build/ directory.
         api = Mock()
         levels = [level(10, 1), level(12, 2)]
         with tempfile.TemporaryDirectory() as folder:
             data = Path(folder).resolve() / "data"
             path = data / "levels.json"
-            with patch.object(dl, "DATA_DIR", data), patch.object(console, "DEFAULT_FILE", path), \
+            exe = data.parent / "build" / EXE.name
+            exe.parent.mkdir()
+            shutil.copyfile(EXE, exe)
+            with patch.object(dl, "DATA_DIR", data), \
                     patch.object(dl, "API", return_value=api), patch.object(dl, "get_levels", return_value=levels), \
-                    patch("sys.argv", ["program"]), redirect_stdout(io.StringIO()) as log:
+                    patch("sys.argv", ["program"]), redirect_stdout(io.StringIO()):
                 api.get.side_effect = [page([row(9)], 1, 1), KeyboardInterrupt()]
                 with self.assertRaises(KeyboardInterrupt):
                     dl.main()
                 original_cache = (data / dl.CACHE_FILE).read_bytes()
 
-                def commands():
-                    yield "#2"
-                    yield "#1"
-                    yield "victors"
-                    yield "level"
-                    self.assertEqual(original_cache, (data / dl.CACHE_FILE).read_bytes())
-                    api.get.side_effect = [page([], 0, 0), {"country": "Russia"}]
-                    dl.main()
-                    yield "#2"
-                    yield "exit"
-
-                with patch("builtins.input", side_effect=commands()):
-                    console.main()
-                self.assertIn("Records have not been downloaded yet", log.getvalue())
-                self.assertIn("Player", log.getvalue())
-                self.assertIn("Victors — 0", log.getvalue())
-                self.assertIn(str(path), log.getvalue())
+                with subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, encoding="utf-8") as process:
+                    watchdog = threading.Timer(20, process.kill)
+                    watchdog.start()
+                    try:
+                        process.stdin.write("#2\n#1\nvictors\nlevel\n")
+                        process.stdin.flush()
+                        output = ""
+                        while not output.endswith("Level name or #rank ('exit' to quit) > ") or "Rows 1" not in output:
+                            char = process.stdout.read(1)
+                            self.assertTrue(char, output)
+                            output += char
+                        self.assertEqual(original_cache, (data / dl.CACHE_FILE).read_bytes())
+                        api.get.side_effect = [page([], 0, 0), {"country": "Russia"}]
+                        dl.main()
+                        rest, error = process.communicate("#2\nexit\n", timeout=10)
+                        self.assertEqual(process.returncode, 0, error)
+                        output += rest
+                    finally:
+                        watchdog.cancel()
+                        if process.poll() is None:
+                            process.kill()
+                self.assertIn("Records have not been downloaded yet", output)
+                self.assertIn("Player", output)
+                self.assertIn("Victors — 0", output)
+                self.assertIn(str(path), output)
                 self.assertFalse((data / dl.CACHE_FILE).exists())
 
     def test_rank_gap_and_list_pagination(self):

@@ -13,6 +13,11 @@ records.csv
 *.sqlite3-*
 *.tmp
 
+# CMake / Visual Studio
+/build/
+/.vs/
+/out/
+
 # Python и локальные настройки
 __pycache__/
 *.py[cod]

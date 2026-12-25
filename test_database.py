@@ -1,13 +1,13 @@
 import json
-import io
+import re
 import sqlite3
 import tempfile
 import unittest
-from contextlib import closing, redirect_stdout
+from contextlib import closing
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
-import browse
+from console_test_support import run_console
 import sources
 from adapters import (GLOBAL, PC, AREDL, Entry, video_key, global_entries,
                       aredl_entries, pointer_entries)
@@ -47,12 +47,22 @@ class DatabaseTests(unittest.TestCase):
     def value(self, sql):
         return self.db.execute(sql).fetchone()[0]
 
+    def console(self, *commands):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "дубликат базы.sqlite3"
+            with closing(sqlite3.connect(path)) as copy:
+                self.db.backup(copy)
+            original = path.read_bytes()
+            output = run_console(path, *commands)
+            self.assertEqual(path.read_bytes(), original)
+            return output
+
     def test_opening_player_and_showing_info_skip_hardest(self):
         self.add(record(GLOBAL, 1, 1, A))
-        with patch.object(browse, "describe_hardest") as compare, redirect_stdout(io.StringIO()):
-            with patch("builtins.input", side_effect=["info", "exit"]):
-                browse.commands(self.db, pid=1)
-            compare.assert_not_called()
+        output = self.console("@1", "info")
+        self.assertEqual(output.count("Unique levels completed"), 2)
+        self.assertNotIn("Hardest level on Global", output)
+        self.assertNotIn("Rank by hardest level", output)
 
     def test_hardest_compares_other_players_once_by_global_rank(self):
         with self.db:
@@ -72,56 +82,45 @@ class DatabaseTests(unittest.TestCase):
                  record(GLOBAL, 11, 7, None, gd=1234))
         with self.db:
             self.db.execute("UPDATE levels SET position=NULL WHERE gd_id=1234")
-        with redirect_stdout(io.StringIO()) as log, patch("builtins.input", side_effect=["hardest", "exit"]):
-            browse.commands(self.db, pid=1)
-        output = log.getvalue()
+        output = self.console("@1", "hardest")
         self.assertEqual(output.count("Hardest level on Global — #3 Same  ·  GD ID 5678"), 1)
         self.assertEqual(output.count("Other players with the same hardest level — 1"), 1)
         self.assertEqual(output.count("Players whose hardest level is easier — 2"), 1)
         self.assertEqual(output.count("Players whose hardest level is harder — 1"), 1)
         self.assertEqual(output.count("Rank by hardest level — #2 of 5 players  ·  Top 40.00%"), 1)
-        level = browse.find_levels(self.db, "id 5678")[0]
-        with patch.object(browse, "describe_level_hardest") as compare, redirect_stdout(io.StringIO()) as log:
-            with patch("builtins.input", side_effect=["info", "exit"]):
-                browse.commands(self.db, level=level)
-            compare.assert_not_called()
-        self.assertIn("Confirmations — Global 4  ·  Pointercrate 1", log.getvalue())
-        with redirect_stdout(io.StringIO()) as log, patch("builtins.input", side_effect=["hardest", "exit"]):
-            browse.commands(self.db, level=level)
-        output = log.getvalue()
+        info = self.console("id 5678", "info")
+        self.assertEqual(info.count("Confirmations — Global 4  ·  Pointercrate 1"), 2)
+        self.assertNotIn("Rank by hardest level", info)
+        output = self.console("id 5678", "hardest")
         self.assertEqual(output.count("Players with this level as their hardest — 2"), 1)
         self.assertEqual(output.count("Players whose hardest level is easier — 2"), 1)
         self.assertEqual(output.count("Players whose hardest level is harder — 1"), 1)
         self.assertEqual(output.count("Rank by hardest level — #2 of 5 players  ·  Top 40.00%"), 1)
         with self.db:
             self.db.execute("UPDATE levels SET position=4 WHERE gd_id=9012")
-        with redirect_stdout(io.StringIO()) as updated:
-            browse.describe_hardest(self.db, 1)
-        self.assertIn("Other players with the same hardest level — 2", updated.getvalue())
-        self.assertIn("#1 of 5 players  ·  Top 20.00%", updated.getvalue())
+        updated = self.console("@1", "hardest")
+        self.assertIn("Other players with the same hardest level — 2", updated)
+        self.assertIn("#1 of 5 players  ·  Top 20.00%", updated)
 
     def test_level_without_hardest_has_no_player_rank(self):
         self.add(record(GLOBAL, 1, 1, A), record(GLOBAL, 2, 1, B, gd=5678))
-        with redirect_stdout(io.StringIO()) as log:
-            browse.describe_level_hardest(self.db, browse.find_levels(self.db, "#3")[0])
-        self.assertIn("Players with this level as their hardest — 0", log.getvalue())
-        self.assertIn("Players whose hardest level is harder — 1", log.getvalue())
-        self.assertNotIn("Top ", log.getvalue())
+        log = self.console("#3", "hardest")
+        self.assertIn("Players with this level as their hardest — 0", log)
+        self.assertIn("Players whose hardest level is harder — 1", log)
+        self.assertNotIn("Top ", log)
         with self.db:
             self.db.execute("UPDATE levels SET position=NULL")
-        with redirect_stdout(io.StringIO()) as log:
-            browse.describe_level_hardest(self.db, browse.find_levels(self.db, "id 1234")[0])
-        self.assertIn("no current Global rank", log.getvalue())
+        log = self.console("id 1234", "hardest")
+        self.assertIn("no current Global rank", log)
 
     def test_hardest_requires_ranked_completion(self):
         self.add(record(GLOBAL, 1, 1, None, percent=98),
                  record(GLOBAL, 2, 1, A, gd=5678))
         with self.db:
             self.db.execute("UPDATE levels SET position=NULL WHERE gd_id=5678")
-        with redirect_stdout(io.StringIO()) as log:
-            browse.describe_hardest(self.db, 1)
-        self.assertIn("no completed levels currently ranked on Global", log.getvalue())
-        self.assertNotIn("easier", log.getvalue())
+        log = self.console("@1", "hardest")
+        self.assertIn("no completed levels currently ranked on Global", log)
+        self.assertNotIn("easier", log)
 
     def test_level_search_from_details_profile_and_home(self):
         self.add(record(GLOBAL, 1, 5, A, name="Zoink"))
@@ -132,43 +131,72 @@ class DatabaseTests(unittest.TestCase):
         inputs = ["The Golden", "player Zoink", "1", "level cognition",
                   "level", "LEVEL   acu", "level #1", "victors",
                   "profile 1", "level id 5678", "level The Golden", "exit"]
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "test.sqlite3"
-            with closing(sqlite3.connect(path)) as db:
-                self.db.backup(db)
-            with patch("builtins.input", side_effect=inputs) as ask, redirect_stdout(io.StringIO()) as log:
-                browse.run(path)
-        prompts = [call.args[0].strip() for call in ask.call_args_list]
+        log = self.console(*inputs)
+        prompts = re.findall(r"^(Search|The Golden|Cognition|Acu|@1) >", log, re.MULTILINE)
+        prompts = [name + " >" for name in prompts]
         self.assertEqual(prompts, ["Search >", "The Golden >", "The Golden >", "The Golden >",
                                    "Cognition >", "Search >", "Acu >", "The Golden >",
                                    "The Golden >", "@1 >", "Cognition >", "The Golden >"])
-        self.assertNotIn("Level not found", log.getvalue())
+        self.assertNotIn("Level not found", log)
 
     def test_evidence_redirects_and_undo(self):
         self.add(record(GLOBAL, 1, 88, A), record(AREDL, 10, 6, A),
                  record(AREDL, 11, 6, B, 5678), record(PC, 12, 43, B, 5678))
         self.assertEqual(self.value("SELECT count(*) FROM achievements"), 2)
         self.assertEqual(self.value("SELECT count(*) FROM confirmations"), 4)
-        self.assertEqual(browse.find_people(self.db, "@3"), [1])
-        self.assertEqual(browse.find_people(self.db, "aredl6"), [1])
+        self.assertIn("@1 >", self.console("@3"))
+        self.assertIn("@1 >", self.console("player aredl6"))
         self.assertEqual(self.value("SELECT count(*) FROM links"), 2)
         self.add(exclude=A)
-        self.assertEqual(browse.find_people(self.db, "@3"), [2])
+        self.assertIn("@2 >", self.console("@3"))
         self.assertEqual(self.value("SELECT count(*) FROM achievements"), 3)
         self.add(restore=A)
-        self.assertEqual(browse.find_people(self.db, "@3"), [1])
+        self.assertIn("@1 >", self.console("@3"))
         self.assertEqual(self.value("SELECT count(*) FROM achievements"), 2)
 
     def test_excluded_video_does_not_appear_as_evidence(self):
         self.add(record(GLOBAL, 1, 10, A), record(GLOBAL, 2, 10, B),
                  record(PC, 1, 20, A), record(PC, 2, 20, B))
         self.add(exclude=A)
-        output = io.StringIO()
-        with redirect_stdout(output):
-            browse.links(self.db, 1)
-        self.assertNotIn(A, output.getvalue())
-        self.assertIn(B, output.getvalue())
+        output = self.console("@1", "links")
+        self.assertNotIn(A, output)
+        self.assertIn(B, output)
         self.assertEqual(self.value("SELECT count(*) FROM confirmations"), 4)
+
+    def test_native_unicode_filters_paging_and_raw_data(self):
+        self.add(record(GLOBAL, 1, 1, A, name="Гроза", country="PL"),
+                 record(AREDL, 1, 11, A, name="Straße", country="PL"),
+                 record(PC, 4, 3, None, name="Almost", percent=94),
+                 *(record(GLOBAL, i, i, None, name=f"P{i:02d}") for i in range(2, 20)))
+        with self.db:
+            self.db.execute("UPDATE levels SET name='Белая Ночь',pointer_position=7 WHERE gd_id=1234")
+        output = self.console("белая-ночь", "victors", "next", "prev", "country PL", "countries",
+                              "progress", "player STRASSE", "data 1", "profile 1", "list", "links",
+                              "level", "player гроза", "completed", "stats")
+        self.assertIn("Белая Ночь  ·  GD ID 1234  [Pointercrate #7]", output)
+        self.assertEqual(output.count("Rows 1–15 of 19"), 2)
+        self.assertIn("Rows 16–19 of 19", output)
+        self.assertIn("Total victors — 19", output)
+        self.assertIn("94%  @3  Almost", output)
+        self.assertIn("Video — Unavailable", output)
+        self.assertIn('"nickname": "Straße"', output)
+        self.assertIn("Гроза ↔ Straße", output)
+        self.assertEqual(output.count("Unique levels completed — 1"), 2)
+
+    def test_native_archive_history_and_unknown_commands(self):
+        self.add(record(GLOBAL, 1, 1, A))
+        with self.db:
+            self.db.execute("INSERT INTO global_history VALUES('2026-01-01',1,15,'Same','{}')")
+            self.db.execute("INSERT INTO global_history VALUES('2026-01-02',3,16,'Gone','{}')")
+        output = self.console("help", "archive", "id 1234", "history", "data 0", "country", "next",
+                              "level", "player Missing", "no such level")
+        self.assertIn("Gone · Global ID 3 · GD ID unknown", output)
+        self.assertIn("2026-01-01 #15", output)
+        self.assertIn("Enter a row number", output)
+        self.assertIn("Enter a player name", output)
+        self.assertIn("Page unavailable", output)
+        self.assertIn("Player not found", output)
+        self.assertIn("Level not found", output)
 
     def test_aredl_verifier_country_and_repeat(self):
         with tempfile.TemporaryDirectory() as path:
@@ -197,11 +225,14 @@ class DatabaseTests(unittest.TestCase):
                  record(PC, 1, 90, A), record(PC, 2, 90, B),
                  record(GLOBAL, 3, 20, C), record(PC, 3, 90, C),
                  record(AREDL, 4, 55, C))
-        self.assertEqual(browse.find_people(self.db, "@3"), [2])
-        self.assertEqual(browse.find_people(self.db, "@4"), [2])
+        self.assertIn("@2 >", self.console("@3"))
+        self.assertIn("@2 >", self.console("@4"))
         self.assertEqual(self.value("SELECT count(*) FROM players WHERE redirect_to IS NULL"), 2)
         self.assertEqual(self.value("SELECT videos FROM conflicts"), 1)
         self.assertEqual(self.value("SELECT count(*) FROM achievements"), 4)
+        conflicts = self.console("conflicts", "@2", "conflicts")
+        self.assertEqual(conflicts.count("Conflicting matches — 1"), 2)
+        self.assertIn("youtube:" + A, conflicts)
 
     def test_flags_names_status_and_history(self):
         entries = [record(GLOBAL, 1, 1, A, country="PL"), record(PC, 1, 2, A, country="UA"),
@@ -213,12 +244,16 @@ class DatabaseTests(unittest.TestCase):
         entries[1] = record(PC, 1, 2, A, country="UA", banned=True)
         entries[0] = record(GLOBAL, 1, 1, A, country="PL", deleted=True)
         self.add(*entries)
-        player = browse.profile(self.db, 1)
+        player = self.db.execute("SELECT * FROM players WHERE id=1").fetchone()
         self.assertEqual((player["initial_country"], player["country"], player["nickname"]),
                          ("PL", "UA", "aredl3"))
         self.assertEqual(self.value("SELECT count(*) FROM confirmations"), 3)
         self.assertEqual(self.value("SELECT count(*) FROM achievements"), 1)
         self.assertEqual(self.value("SELECT count(*) FROM events WHERE event='deleted'"), 1)
+        output = self.console("@1", "list", "history")
+        self.assertIn("[Banned]", output)
+        self.assertIn("[Deleted]", output)
+        self.assertIn("Initial country — Poland", output)
         n = self.value("SELECT count(*) FROM events")
         self.add(*entries)
         self.assertEqual(n, self.value("SELECT count(*) FROM events"))
@@ -234,11 +269,12 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.value("SELECT completed FROM player_stats WHERE player_id=1"), 1)
         self.assertEqual(self.value("SELECT verified FROM player_stats WHERE player_id=1"), 1)
         self.assertEqual(self.value("SELECT possible_matches FROM players WHERE id=1"), "[3]")
-        self.assertEqual(len(browse.people(self.db, 1234)), 2)
-        self.assertEqual(len(browse.people(self.db, 1234, True)), 0)
-        self.assertEqual(len(browse.find_levels(self.db, "same")), 2)
-        self.assertEqual(browse.find_levels(self.db, "id 5678")[0]["position"], 3)
-        self.assertEqual(browse.find_levels(self.db, "#1")[0]["gd_id"], 1234)
+        output = self.console("same", "#1", "victors", "progress", "level id 5678")
+        self.assertIn("Found 2 levels", output)
+        self.assertIn("Rows 1–2 of 2", output)
+        self.assertIn("No matching records.", output)
+        self.assertIn("#3  Same  ·  GD ID 5678", output)
+        self.assertIn("#1  Same  ·  GD ID 1234", output)
 
     def test_external_filter_archive_and_duplicate_import(self):
         with tempfile.TemporaryDirectory() as path:
