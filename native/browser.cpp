@@ -1,6 +1,7 @@
 #include "common.hpp"
 #include "countries.hpp"
 #include <set>
+#include <unordered_map>
 
 namespace tracker {
 namespace {
@@ -119,7 +120,114 @@ void levelInfo(const Database& db, const Level& level) {
     cout << '\n';
 }
 
-void playerInfo(const Database& db, Id pid) {
+string grouped(Id value) {
+    string out = to_string(value);
+    for (size_t i = out.size(); i > 3; i -= 3) out.insert(i-3, ",");
+    return out;
+}
+
+string pointsText(Id cents) {
+    const auto fraction = cents % 100;
+    return grouped(cents / 100) + (fraction < 10 ? ".0" : ".") + to_string(fraction);
+}
+
+struct PointStanding {
+    Id player, cents, worldRank, countryRank;
+    string nickname, region;
+};
+
+class PointsLeaderboard {
+    const Database& db;
+    vector<PointStanding> world;
+    std::map<string, vector<size_t>> countries;
+    std::unordered_map<Id, size_t> byPlayer;
+    bool loaded = false;
+
+    void load() {
+        if (loaded) return;
+        // Store hundredths as integers so equal totals always share a rank.
+        auto q = db.query(R"(
+            WITH level_scores AS MATERIALIZED (
+                SELECT l.gd_id,CAST(round(CAST(json_extract(s.payload,'$.points') AS REAL)*100) AS INTEGER) AS cents
+                FROM levels l JOIN source_levels s ON s.source='global' AND s.remote_id=CAST(l.global_id AS TEXT)
+                WHERE l.position IS NOT NULL AND s.gd_id=l.gd_id
+            ), completed AS (
+                SELECT a.player_id,a.gd_id,l.cents
+                FROM level_scores l CROSS JOIN achievements a ON a.gd_id=l.gd_id
+                WHERE a.progress=100 AND l.cents>0
+                GROUP BY a.gd_id,a.player_id
+            ), scores AS (
+                SELECT player_id,sum(cents) AS cents FROM completed GROUP BY player_id
+            )
+            SELECT p.id,p.nickname,p.country,s.cents
+            FROM scores s JOIN players p ON p.id=s.player_id
+            WHERE p.redirect_to IS NULL
+            ORDER BY s.cents DESC,p.nickname COLLATE NOCASE,p.id)");
+        while (q.next()) {
+            PointStanding standing{q.number(0), q.number(3), static_cast<Id>(world.size()) + 1,
+                                   0, q.text(1), q.text(2)};
+            if (!world.empty() && world.back().cents == standing.cents)
+                standing.worldRank = world.back().worldRank;
+            if (!standing.region.empty()) {
+                auto& local = countries[standing.region];
+                standing.countryRank = static_cast<Id>(local.size()) + 1;
+                if (!local.empty() && world[local.back()].cents == standing.cents)
+                    standing.countryRank = world[local.back()].countryRank;
+                local.push_back(world.size());
+            }
+            byPlayer.emplace(standing.player, world.size());
+            world.push_back(std::move(standing));
+        }
+        loaded = true;
+    }
+
+public:
+    explicit PointsLeaderboard(const Database& database) : db(database) {}
+
+    void showPlayer(Id pid, const string& region) {
+        load();
+        auto score = byPlayer.find(pid);
+        if (score == byPlayer.end()) {
+            cout << "Completion points — 0.00  ·  World rank — Unranked  ·  Country rank — "
+                 << (region.empty() ? Missing : "Unranked") << '\n';
+            return;
+        }
+        const auto& row = world[score->second];
+        cout << "Completion points — " << pointsText(row.cents) << "  ·  World rank — #"
+             << grouped(row.worldRank) << " of " << grouped(world.size()) << "  ·  Country rank — ";
+        if (row.countryRank)
+            cout << '#' << grouped(row.countryRank) << " of " << grouped(countries.at(row.region).size());
+        else cout << Missing;
+        cout << '\n';
+    }
+
+    size_t count(const string& region) {
+        load();
+        if (region.empty()) return world.size();
+        auto found = countries.find(region);
+        return found != countries.end() ? found->second.size() : 0;
+    }
+
+    void show(const string& region, size_t start) {
+        cout << "Completion points leaderboard — " << (region.empty() ? "Worldwide" : country(region)) << '\n';
+        const auto size = count(region);
+        if (!size) {
+            cout << "No players with completion points.\n";
+            return;
+        }
+        auto end = std::min(start + PageSize, size);
+        for (size_t i = start; i < end; ++i) {
+            const auto& row = world[region.empty() ? i : countries.at(region)[i]];
+            cout << "  #" << std::setw(5) << grouped(region.empty() ? row.worldRank : row.countryRank)
+                 << "  " << std::setw(12) << pointsText(row.cents)
+                 << "  @" << row.player << "  " << row.nickname << "  ·  " << country(row.region) << '\n';
+        }
+        cout << "Rows " << grouped(start + 1) << "–" << grouped(end) << " of " << grouped(size)
+             << ". Use 'next', 'prev', or @ID to open a profile.\n";
+    }
+};
+
+void playerInfo(const Database& db, PointsLeaderboard& points, Id pid) {
     auto p = db.query("SELECT nickname,country,initial_country,profiles,possible_matches FROM players WHERE id=?", pid);
     if (!p.next()) throw std::runtime_error("Player not found.");
     cout << "\n@" << pid << "  " << p.text(0) << "  ·  Country — " << country(p.text(1))
@@ -128,6 +236,7 @@ void playerInfo(const Database& db, Id pid) {
     if (r.next() && r.number(0))
         cout << "Unique levels completed — " << r.number(1) << ", verifications — " << r.number(2)
              << ", levels in progress — " << r.number(0) - r.number(1) << ".\n";
+    points.showPlayer(pid, p.text(1));
     auto n = db.count(R"(
         SELECT count(*) FROM conflicts c JOIN players a ON a.id=c.left_id JOIN players b ON b.id=c.right_id
         WHERE coalesce(a.redirect_to,a.id)=?1 OR coalesce(b.redirect_to,b.id)=?1)", pid);
@@ -140,12 +249,6 @@ void playerInfo(const Database& db, Id pid) {
              << profiles.text(2, "—") << "  " << profiles.text(3) << (profiles.number(4) ? "  [Banned]" : "") << '\n';
     auto possible = db.query("SELECT group_concat('@'||value,', ') FROM json_each(?)", p.text(4));
     if (possible.next() && !possible.text(0).empty()) cout << "Possible match — " << possible.text(0) << '\n';
-}
-
-string grouped(Id value) {
-    string out = to_string(value);
-    for (size_t i = out.size(); i > 3; i -= 3) out.insert(i-3, ",");
-    return out;
 }
 
 string findCountryCode(const string& name) {
@@ -384,11 +487,11 @@ void conflicts(const Database& db, Id pid = 0) {
 }
 
 // A numeric pid selects a player card. Switching cards clears the current page.
-Navigation card(const Database& db, const Level& level, Id pid = 0) {
+Navigation card(const Database& db, PointsLeaderboard& points, const Level& level, Id pid = 0) {
     vector<Row> rows;
     size_t start = 0;
     auto info = [&] {
-        if (pid) playerInfo(db, pid);
+        if (pid) playerInfo(db, points, pid);
         else levelInfo(db, level);
     };
     info();
@@ -449,6 +552,9 @@ Navigation card(const Database& db, const Level& level, Id pid = 0) {
 
 Action browse(const fs::path& path) {
     Database db(path);
+    PointsLeaderboard points(db);
+    optional<string> standingsRegion;
+    size_t standingsStart = 0;
     cout << "Demonlist Tracker  ·  " << path.u8string() << '\n';
     stats(db);
     cout << HomeMenu << '\n';
@@ -465,10 +571,23 @@ Action browse(const fs::path& path) {
             else if (key == "stats") stats(db);
             else if (key == "archive") archive(db);
             else if (key == "conflicts") conflicts(db);
-            else if ((cmd == "player" && !arg.empty()) || text[0] == '@') {
+            else if (cmd == "top") {
+                const auto [modifier, name] = split(arg);
+                string region = name.empty() ? string{} : findCountryCode(name);
+                if (!arg.empty() && (modifier != "country" || region.empty())) {
+                    cout << "Use 'top' or 'top country US'.\n";
+                    continue;
+                }
+                standingsRegion = std::move(region);
+                standingsStart = 0;
+                points.show(*standingsRegion, standingsStart);
+            } else if (standingsRegion && (key == "next" || key == "prev" || key == "previous")) {
+                if (movePage(key, standingsStart, points.count(*standingsRegion)))
+                    points.show(*standingsRegion, standingsStart);
+            } else if ((cmd == "player" && !arg.empty()) || text[0] == '@') {
                 auto hits = findPeople(db, text[0] == '@' ? text : arg);
                 if (hits.empty()) cout << "Player not found.\n";
-                else if (hits.size() == 1) pending = card(db, {}, hits.front().id);
+                else if (hits.size() == 1) pending = card(db, points, {}, hits.front().id);
                 else {
                     for (size_t i = 0; i < hits.size() && i < 30; ++i)
                         cout << '@' << hits[i].id << "  " << hits[i].nickname << "  ·  " << country(hits[i].region) << '\n';
@@ -483,7 +602,7 @@ Action browse(const fs::path& path) {
         auto hits = findLevels(db, pending.query);
         pending.query.clear();
         if (hits.empty()) cout << NotFound;
-        else if (hits.size() == 1) pending = card(db, hits.front());
+        else if (hits.size() == 1) pending = card(db, points, hits.front());
         else {
             for (size_t i = 0; i < hits.size() && i < 30; ++i) cout << location(hits[i]) << '\n';
             cout << "Found " << hits.size() << " levels. Refine the name or enter 'id <GD ID>'.\n";

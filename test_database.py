@@ -152,6 +152,45 @@ class DatabaseTests(unittest.TestCase):
         self.assertIn("no completed levels currently ranked on Global", log)
         self.assertNotIn("easier", log)
 
+    def test_completion_points_rank_players_by_world_and_country(self):
+        with self.db:
+            store = Importer(self.db)
+            store.level(9012, 3, "Archived", None)
+            store.level(3456, 4, "No score", 8)
+        self.add(record(GLOBAL, 1, 1, A, name="Alpha", country="US"),
+                 record(PC, 2, 21, A, name="Alpha", country="US"),
+                 record(GLOBAL, 3, 1, B, name="Alpha", country="US"),
+                 record(GLOBAL, 4, 1, None, gd=5678, name="Alpha", country="US"),
+                 record(GLOBAL, 5, 1, None, gd=9012, name="Alpha", country="US"),
+                 record(GLOBAL, 6, 1, None, gd=3456, name="Alpha", country="US"),
+                 record(AREDL, 7, 2, None, name="Bravo", country="GB", verification=True),
+                 record(AREDL, 8, 2, None, gd=5678, name="Bravo", country="GB"),
+                 record(GLOBAL, 9, 3, None, name="Charlie", country="US"),
+                 record(GLOBAL, 10, 4, None, name="Delta", country="US", percent=90),
+                 record(GLOBAL, 11, 5, None, gd=5678, name="Echo", country=None))
+        with self.db:
+            store = Importer(self.db)
+            for key, gd, points in ((1, 1234, 100.50), (2, 5678, 40.25), (3, 9012, 999)):
+                store.source_level(GLOBAL, key, gd, {"points": points})
+        alpha = self.console("player Alpha")
+        self.assertIn("Completion points — 140.75  ·  World rank — #1 of 4  ·  Country rank — #1 of 2", alpha)
+        charlie = self.console("player Charlie")
+        self.assertIn("Completion points — 100.50  ·  World rank — #3 of 4  ·  Country rank — #2 of 2", charlie)
+        self.assertIn("Completion points — 0.00  ·  World rank — Unranked", self.console("player Delta"))
+        self.assertIn("World rank — #4 of 4  ·  Country rank — Unavailable", self.console("player Echo"))
+
+        worldwide = self.console("top")
+        self.assertIn("Completion points leaderboard — Worldwide", worldwide)
+        self.assertRegex(worldwide, r"#\s+1\s+140\.75\s+@\d+\s+Alpha")
+        self.assertRegex(worldwide, r"#\s+1\s+140\.75\s+@\d+\s+Bravo")
+        self.assertRegex(worldwide, r"#\s+3\s+100\.50\s+@\d+\s+Charlie")
+        self.assertNotIn("Delta", worldwide)
+        local = self.console("top country United States")
+        self.assertIn("Completion points leaderboard — United-States", local)
+        self.assertRegex(local, r"#\s+2\s+100\.50\s+@\d+\s+Charlie")
+        self.assertNotIn("Bravo", local)
+        self.assertIn("No players with completion points.", self.console("top country JP"))
+
     def test_number_examples_and_back_to_main_search(self):
         self.add(record(GLOBAL, 1, 1, A))
         output = self.console("#1", "data 1", "victors", "profile 1", "data 1", "list",

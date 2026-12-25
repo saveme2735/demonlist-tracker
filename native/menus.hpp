@@ -7,6 +7,8 @@ inline constexpr auto HomeMenu = R"menu(
   id <GD ID>      │  Open a level by its Geometry Dash ID
   player <name>   │  Find a player by name
   @<ID>           │  Open a player profile
+  top             │  Rank players worldwide by completion points
+  top country US  │  Rank players by points in one country
   archive         │  Show levels removed from Global
   conflicts       │  Review conflicting player matches
   stats           │  Show database statistics
