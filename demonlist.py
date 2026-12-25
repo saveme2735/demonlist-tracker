@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import api_http
+from update_cache import Countries, read_json, tail_records
 
 SITE = "https://demonlist.org"
 PAGE_SIZE = 50
@@ -55,6 +56,7 @@ class API:
     def __init__(self):
         self.conn = api_http.connect("api.demonlist.org", timeout=30)
         self.next_request = 0.0
+        self.interval = 0.30
 
     def close(self):
         self.conn.close()
@@ -63,7 +65,7 @@ class API:
         url = path + ("?" + urlencode(params) if params else "")
         for attempt in range(6):
             time.sleep(max(0, self.next_request - time.monotonic()))
-            self.next_request = time.monotonic() + 0.30
+            self.next_request = time.monotonic() + self.interval
             delay = 2 ** attempt
             try:
                 response = api_http.fetch(self.conn, url, headers={
@@ -76,7 +78,8 @@ class API:
                     self.next_request = time.monotonic() + int(reset) + 1
                 if status == 429:
                     wait = response.getheader("Retry-After") or reset
-                    delay = max(delay, int(wait) + 1 if wait.isdigit() else 61)
+                    delay = max(delay, api_http.retry_after(wait, 61))
+                    self.interval = min(2, self.interval * 1.3)
                 if status in (408, 429) or status >= 500:
                     raise OSError(f"HTTP {status}")
                 if status == 404 and path == "/user/get":
@@ -86,6 +89,7 @@ class API:
                 result = json.loads(body)
                 if result.get("message") != "success":
                     raise RuntimeError(f"{url} — {result.get('message')}")
+                self.interval = max(0.30, self.interval * 0.99)
                 return result["data"]
             except (OSError, http.client.HTTPException, json.JSONDecodeError) as error:
                 self.close()
@@ -318,16 +322,89 @@ def download(api, db, levels, output):
     missing = sorted({level["verifier"]["user_id"] for level in levels} - countries.keys())
     if missing:
         print(f"Verifier profiles to check for country flags — {len(missing)}", flush=True)
-    for i, uid in enumerate(missing, 1):
-        countries[uid] = api.get("/user/get", id=uid)["country"]
-        with db:
-            db.execute("INSERT INTO profiles VALUES (?, ?)", (uid, countries[uid]))
-        if i % 25 == 0:
-            print(f"Profiles — {i}/{len(missing)}", flush=True)
+    cache = Countries(output / ".global-countries.json")
+    try:
+        for i, uid in enumerate(missing, 1):
+            countries[uid] = cache.get(uid, lambda: api.get("/user/get", id=uid)["country"])
+            with db:
+                db.execute("INSERT INTO profiles VALUES (?, ?)", (uid, countries[uid]))
+            if i % 25 == 0:
+                print(f"Profiles — {i}/{len(missing)}", flush=True)
+    finally:
+        cache.save()
     export(output, (format_level(level, cached(level["id"]), countries) for level in levels))
 
 
-def main(argv=None):
+def update_level_metadata(snapshot, level):
+    if (snapshot["position"], snapshot["name"], snapshot.get("list_percent"),
+            snapshot.get("completion_points")) == (level["placement"], level["name"],
+            level.get("list_percent"), global_points(level.get("points"), level.get("list_percent"), 100)):
+        return snapshot
+    pos, minimum, total = level["placement"], level.get("list_percent"), level.get("points")
+    full_points = global_points(total, minimum, 100)
+    snapshot.update(name=level["name"], position=pos, level_url=f"{SITE}/classic/{pos}",
+                    completion_points=full_points, list_percent=minimum,
+                    progress_points=global_points(total, minimum, minimum) if minimum != 100 else None)
+    snapshot["verifier"]["points"] = full_points
+    for row in snapshot["completions"]:
+        row["points"] = full_points
+    for row in snapshot["partial_progress"]:
+        row["points"] = global_points(total, minimum, row["progress"])
+    return snapshot
+
+
+def download_partial(api, levels, output):
+    file = output / LEVELS_FILE
+    saved = {item["id"]: item for item in read_json(file, [])}
+    previous = read_json(output / CATALOG_FILE, [])
+    verifiers = {item["id"]: (item["verifier"], item["verification_url"]) for item in previous}
+    print(f"Global partial refresh — checking the last page of {len(levels)} levels.", flush=True)
+    cache = Countries(output / ".global-countries.json")
+    additions = rescanned = 0
+    try:
+        for index, level in enumerate(levels, 1):
+            if index % 50 == 0:
+                print(f"Global partial refresh — {index - 1}/{len(levels)} checked.", flush=True)
+            lid = level["id"]
+            old = saved.get(lid)
+            known = {row.get("record_id"): row for row in
+                     old["completions"] + old["partial_progress"]} if old else {}
+
+            def fetch(page):
+                payload = api.get("/level/classic/record/list", level_id=lid,
+                                  limit=PAGE_SIZE, offset=page * PAGE_SIZE)
+                return payload["total_count"], payload["records"]
+
+            records = tail_records(known, PAGE_SIZE, fetch) if old and None not in known else None
+            complete = records is None
+            if complete:
+                records = get_records(api, lid)
+                rescanned += 1
+            additions += sum(row["id"] not in known for row in records)
+            if not complete and not records and verifiers.get(lid) == (
+                level["verifier"], level["verification_url"]
+            ):
+                saved[lid] = update_level_metadata(old, level)
+                continue
+            countries = {row["user"]["id"]: row["user"]["country"] for row in records}
+            uid = level["verifier"]["user_id"]
+            if uid not in countries:
+                countries[uid] = cache.get(uid, lambda: api.get("/user/get", id=uid)["country"])
+            snapshot = format_level(level, records, countries)
+            if not complete:
+                update_level_metadata(old, level)
+                for key in ("completions", "partial_progress"):
+                    snapshot[key][:0] = old[key]
+                if old["completions"]:
+                    snapshot["first_listed_100_url"] = old["completions"][0]["video_url"]
+            saved[lid] = snapshot
+    finally:
+        cache.save()
+    export(output, (saved[item["id"]] for item in levels))
+    print(f"Global partial refresh — {additions} new records, {rescanned} full level scans.", flush=True)
+
+
+def main(argv=None, *, on_catalog=None, partial=False):
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--limit", type=int, help="Download the first N levels")
@@ -353,11 +430,18 @@ def main(argv=None):
                 parser.error(f"Ranks missing from the list — {sorted(absent)}")
         print(f"Levels to download — {len(levels)}. Output folder — {output}", flush=True)
         # Пока выгрузка не завершена, консоль связывает ID из SQLite с именами уровней.
-        if output == DATA_DIR and not subset:
+        project_catalog = output == DATA_DIR and not subset
+        if on_catalog is not None:
+            on_catalog(levels)
+        if partial:
+            download_partial(api, levels, output)
+        if project_catalog:
             catalog = output / CATALOG_FILE
             temp = catalog.with_suffix(".json.tmp")
             temp.write_text(json.dumps(levels, ensure_ascii=False, indent=2), encoding="utf-8")
             temp.replace(catalog)
+        if partial:
+            return
         if cache.exists() and args.fresh:
             cache.unlink()
         if cache.exists():

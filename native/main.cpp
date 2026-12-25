@@ -1,7 +1,7 @@
 #include "common.hpp"
 
 namespace tracker {
-static void refresh(const fs::path& project) {
+static void refresh(const fs::path& project, bool partial) {
     if (!fs::is_regular_file(project / "sync.cmd")) {
         std::cerr << "Update failed. Could not find sync.cmd in the project folder.\n";
         return;
@@ -13,12 +13,14 @@ static void refresh(const fs::path& project) {
         return;
     }
     const auto shell = fs::path(system) / "cmd.exe";
-    wchar_t command[] = L"cmd.exe /d /c .\\sync.cmd --refresh";
+    std::wstring command = L"cmd.exe /d /c .\\sync.cmd ";
+    command += partial ? L"--partial" : L"--refresh";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    cout << "Updating Global Demonlist, Pointercrate and AREDL. This may take a while.\n" << std::flush;
-    if (!CreateProcessW(shell.c_str(), command, nullptr, nullptr, TRUE, 0, nullptr,
+    cout << (partial ? "Checking for new records.\n" :
+             "Updating Global Demonlist, Pointercrate and AREDL. This may take a while.\n") << std::flush;
+    if (!CreateProcessW(shell.c_str(), command.data(), nullptr, nullptr, TRUE, 0, nullptr,
                         project.c_str(), &startup, &process)) {
         auto error = GetLastError();
         std::cerr << "Could not start sync.cmd (Windows error " << error << ").\n";
@@ -32,7 +34,8 @@ static void refresh(const fs::path& project) {
     if (finished && code == 0)
         cout << "Update complete. Reopening the database.\n";
     else
-        std::cerr << "Update incomplete. Run sync.cmd without arguments to resume.\n";
+        std::cerr << (partial ? "Update incomplete. Run 'update partial' again to retry.\n" :
+                      "Update incomplete. Run sync.cmd without arguments to resume.\n");
 }
 } // namespace tracker
 
@@ -44,7 +47,7 @@ int wmain(int argc, wchar_t** argv) {
         if (argc > 2 || (argc == 2 && (std::wstring(argv[1]) == L"--help" || std::wstring(argv[1]) == L"-h"))) {
             cout << "Usage: console.cmd [demonlist.sqlite3 | levels.json]\n"
                     "Search levels and players in a local SQLite database or Global Demonlist JSON export.\n"
-                    "Type 'update' to download fresh data from all three lists.\n";
+                    "Type 'update' for a full download or 'update partial' to check for new records.\n";
             return argc > 2 ? 2 : 0;
         }
         wchar_t exe[32768];
@@ -58,13 +61,13 @@ int wmain(int argc, wchar_t** argv) {
             auto ext = fold(file.extension().u8string());
             bool sqlite = ext == ".sqlite3" || ext == ".sqlite" || ext == ".db";
             auto action = sqlite ? browse(file) : readGlobal(file, file == json);
-            if (action != Action::Update) return 0;
+            if (action != Action::Update && action != Action::PartialUpdate) return 0;
             if (file != db && file != json) {
                 cout << "Updates apply only to project data. Start console.cmd without a file to update it.\n";
                 continue;
             }
             // The reader has released its SQLite connection. Recheck available files after sync.
-            refresh(root.parent_path());
+            refresh(root.parent_path(), action == Action::PartialUpdate);
             selected.clear();
         }
     } catch (const std::exception& e) {

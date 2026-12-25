@@ -33,7 +33,7 @@ class ConsoleUpdateTests(unittest.TestCase):
         script = (
             '@echo off\n'
             'echo %*>>calls.txt\n'
-            'if not "%~1"=="--refresh" exit /b 2\n'
+            'if not "%~1"=="--refresh" if not "%~1"=="--partial" exit /b 2\n'
         )
         script += 'exit /b 7\n' if fail else 'copy /y data\\fresh.sqlite3 data\\demonlist.sqlite3 >nul\n'
         (self.root / "sync.cmd").write_text(script, encoding="ascii")
@@ -57,6 +57,13 @@ class ConsoleUpdateTests(unittest.TestCase):
         self.assertIn("Tester", output)
         self.assertIn("AfterSync", output)
         self.assertEqual((self.root / "calls.txt").read_text().splitlines(), ["--refresh"] * 3)
+
+    def test_partial_update_from_the_level_card(self):
+        self.fixture(self.database, "BeforeSync")
+        output = self.console("#1\nupdate partial\n#1\n")
+        self.assertIn("BeforeSync", output)
+        self.assertIn("AfterSync", output)
+        self.assertEqual((self.root / "calls.txt").read_text().splitlines(), ["--partial"])
 
     def test_failed_update_returns_to_search(self):
         self.fixture(self.database, "BeforeSync")

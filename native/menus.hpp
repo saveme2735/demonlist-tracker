@@ -11,6 +11,7 @@ inline constexpr auto HomeMenu = R"menu(
   conflicts       │  Review conflicting player matches
   stats           │  Show database statistics
   update          │  Download fresh data from all three lists
+  update partial  │  Download new records using saved pages
   help            │  Show available commands
   exit            │  Exit the program)menu";
 
@@ -34,6 +35,7 @@ inline constexpr auto LevelMenu = R"menu(
   level Acu       │  Open another level by name, rank or GD ID
   back            │  Return to the main search
   update          │  Download fresh data from all three lists
+  update partial  │  Download new records using saved pages
   exit            │  Exit the program)menu";
 
 inline constexpr auto PlayerMenu = R"menu(
@@ -55,6 +57,7 @@ inline constexpr auto PlayerMenu = R"menu(
   level Acu       │  Open another level by name, rank or GD ID
   back            │  Return to the main search
   update          │  Download fresh data from all three lists
+  update partial  │  Download new records using saved pages
   exit            │  Exit the program)menu";
 
 inline constexpr auto GlobalMenu = R"menu(Commands
@@ -71,5 +74,6 @@ inline constexpr auto GlobalMenu = R"menu(Commands
   level Acu       │  Open another level by name or rank
   back            │  Return to the main search
   update          │  Download fresh data from all three lists
+  update partial  │  Download new records using saved pages
   exit            │  Exit the program)menu";
 } // namespace tracker

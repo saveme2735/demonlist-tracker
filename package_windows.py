@@ -11,7 +11,7 @@ OUT = ROOT / "out"
 BUILD = OUT / "portable-build"
 PACKAGE = OUT / "DemonlistTracker-Windows-x64.zip"
 FILES = ("console.cmd", "download.cmd", "sync.cmd", "demonlist.py", "api_http.py",
-         "sources.py", "adapters.py", "database.py", "sync.py", "schema.sql", "README.md")
+         "sources.py", "update_cache.py", "adapters.py", "database.py", "sync.py", "schema.sql", "README.md")
 
 
 def dependency(url, expected):

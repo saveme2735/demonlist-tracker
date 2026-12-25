@@ -2,7 +2,9 @@
 
 import ctypes as ct
 import http.client
+import time
 import weakref
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 
@@ -79,3 +81,14 @@ def fetch(conn, path, headers):
         return conn.get(path)
     conn.request("GET", path, headers=headers)
     return conn.getresponse()
+
+
+def retry_after(value, default):
+    if not value:
+        return default
+    if value.isdigit():
+        return int(value) + 1
+    try:
+        return max(1, parsedate_to_datetime(value).timestamp() - time.time() + 1)
+    except (TypeError, ValueError, OverflowError):
+        return default

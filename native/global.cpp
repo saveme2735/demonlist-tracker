@@ -183,7 +183,8 @@ Navigation commands(const Summary& level, const Records& records) {
         auto [cmd, arg] = split(prompt(level.name));
         if (cmd.empty()) continue;
         if (quit(cmd)) return {Action::Exit, {}};
-        if (cmd == "update" && arg.empty()) return {Action::Update, {}};
+        if (cmd == "update" && arg == "partial") return {Action::PartialUpdate, {}};
+        if (cmd == "update" && (arg.empty() || arg == "full")) return {Action::Update, {}};
         if (cmd == "level" || cmd == "search") return {Action::Search, arg};
         if (cmd == "back" || cmd == "0") return {};
         if (cmd == "info") describe(level, records);
@@ -246,7 +247,8 @@ Action readGlobal(const fs::path& path, bool allowProgress) {
             cout << "No local data yet. Type 'update' to download all three lists or 'exit' to quit.\n";
             auto key = fold(prompt("Search"));
             if (quit(key)) return Action::Exit;
-            if (key == "update") return Action::Update;
+            if (key == "update partial") return Action::PartialUpdate;
+            if (key == "update" || key == "update full") return Action::Update;
             continue;
         }
         const auto& file = partial ? catalog : path;
@@ -267,7 +269,8 @@ Action readGlobal(const fs::path& path, bool allowProgress) {
         if (pending.query.empty()) {
             auto text = prompt("Level name or #rank ('exit' to quit)");
             if (quit(fold(text))) return Action::Exit;
-            if (fold(text) == "update") return Action::Update;
+            if (fold(text) == "update partial") return Action::PartialUpdate;
+            if (fold(text) == "update" || fold(text) == "update full") return Action::Update;
             auto [cmd, arg] = split(text);
             pending.query = cmd == "level" || cmd == "search" ? arg : text;
             // Recheck the file after input, including a download that finished while we waited.

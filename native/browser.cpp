@@ -348,7 +348,8 @@ Navigation card(const Database& db, const Level& level, Id pid = 0) {
         auto [cmd, arg] = split(prompt(pid ? "@" + to_string(pid) : level.name));
         if (cmd.empty()) continue;
         if (quit(cmd)) return {Action::Exit, {}};
-        if (cmd == "update" && arg.empty()) return {Action::Update, {}};
+        if (cmd == "update" && arg == "partial") return {Action::PartialUpdate, {}};
+        if (cmd == "update" && (arg.empty() || arg == "full")) return {Action::Update, {}};
         if (cmd == "level" || cmd == "search") return {Action::Search, arg};
         if (cmd == "back" || cmd == "0") return {};
         if (cmd == "info") info();
@@ -409,7 +410,8 @@ Action browse(const fs::path& path) {
             auto [cmd, arg] = split(text);
             auto key = fold(text);
             if (quit(key)) return Action::Exit;
-            if (key == "update") return Action::Update;
+            if (key == "update partial") return Action::PartialUpdate;
+            if (key == "update" || key == "update full") return Action::Update;
             if (key.empty() || key == "help") cout << HomeMenu << '\n';
             else if (key == "stats") stats(db);
             else if (key == "archive") archive(db);

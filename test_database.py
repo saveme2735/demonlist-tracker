@@ -5,10 +5,13 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import Mock
+from threading import Event
+from unittest.mock import Mock, patch
 
 from console_test_support import run_console
 import sources
+import sync
+from update_cache import tail_records
 from adapters import (GLOBAL, PC, AREDL, Entry, video_key, global_entries,
                       aredl_entries, pointer_entries)
 from database import Importer, connect
@@ -345,6 +348,53 @@ class DatabaseTests(unittest.TestCase):
 
 
 class AdapterTests(unittest.TestCase):
+    def test_refresh_starts_external_sites_before_global_records_finish(self):
+        external_started = Event()
+        global_finished = Event()
+        root = Path("test-data")
+
+        def external(data, *, refresh, stops, catalog, partial):
+            self.assertEqual(data, root)
+            self.assertTrue(refresh)
+            self.assertFalse(partial)
+            self.assertEqual(catalog, [{"ingame_id": 1234}])
+            external_started.set()
+            self.assertTrue(global_finished.wait(2))
+
+        def global_export(args, *, on_catalog, partial):
+            self.assertEqual(args, ["--fresh"])
+            self.assertFalse(partial)
+            on_catalog([{"ingame_id": 1234}])
+            try:
+                self.assertTrue(external_started.wait(2))
+            finally:
+                global_finished.set()
+
+        with patch.object(sources, "collect_all", side_effect=external), \
+                patch.object(sync.demonlist, "main", side_effect=global_export), \
+                patch.object(sources, "collect_history") as history:
+            sync.download_sources(root, refresh=True, have_global=True)
+        history.assert_called_once_with(root)
+
+    def test_identical_source_data_keeps_same_fingerprint(self):
+        with tempfile.TemporaryDirectory() as path:
+            first = Path(path) / "one.json.gz"
+            second = Path(path) / "two.json.gz"
+            sources.save(first, {"name": "Š", "records": [1, 2]})
+            sources.save(second, {"records": [1, 2], "name": "Š"})
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+            self.assertEqual(sources.read(second), {"name": "Š", "records": [1, 2]})
+
+    def test_tail_download_skips_earlier_pages(self):
+        fetch = Mock(side_effect=[(7, [{"id": 3}, {"id": 4}]),
+                                  (7, [{"id": 5}, {"id": 6}]), (7, [{"id": 7}])])
+        self.assertEqual(tail_records({1, 2, 3}, 2, fetch), [{"id": n} for n in range(4, 8)])
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [1, 2, 3])
+
+    def test_tail_requires_full_scan_when_record_inserted_earlier(self):
+        fetch = Mock(return_value=(5, [{"id": 2}, {"id": 3}]))
+        self.assertIsNone(tail_records({1, 2, 3, 4}, 2, fetch))
+
     def test_video_identities(self):
         for url in (A, "https://youtu.be/" + A + "?t=123",
                     "https://www.youtube.com/watch?v=" + A + "&t=30",

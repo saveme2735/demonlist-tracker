@@ -28,7 +28,7 @@ struct Level {
     Id global;
 };
 
-enum class Action { Search, Update, Exit };
+enum class Action { Search, Update, PartialUpdate, Exit };
 
 struct Navigation {
     Action action = Action::Search;

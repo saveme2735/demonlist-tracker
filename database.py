@@ -54,6 +54,28 @@ class Importer:
                 self.origin[profile["source"], profile["uid"]] = profile["origin"]
         self.touched = set()
         self.changes = 0
+        # Use individual statements to keep the caller's transaction open.
+        db.execute("CREATE TEMP TABLE IF NOT EXISTS changed_levels(gd_id INTEGER PRIMARY KEY)")
+        db.execute("CREATE TEMP TABLE IF NOT EXISTS changed_videos(video_key TEXT PRIMARY KEY)")
+        db.execute("DELETE FROM changed_levels")
+        db.execute("DELETE FROM changed_videos")
+        db.execute("""CREATE TEMP TRIGGER IF NOT EXISTS achievement_new
+            AFTER INSERT ON main.confirmations BEGIN
+                INSERT INTO changed_levels VALUES(NEW.gd_id) ON CONFLICT DO NOTHING;
+                INSERT INTO changed_videos SELECT NEW.video_key WHERE NEW.video_key IS NOT NULL
+                    ON CONFLICT DO NOTHING;
+            END""")
+        db.execute("""CREATE TEMP TRIGGER IF NOT EXISTS achievement_changed
+            AFTER UPDATE OF origin_id,gd_id,video_key,progress,kind ON main.confirmations
+            WHEN OLD.origin_id!=NEW.origin_id OR OLD.gd_id!=NEW.gd_id
+                OR OLD.video_key IS NOT NEW.video_key OR OLD.progress!=NEW.progress OR OLD.kind!=NEW.kind
+            BEGIN
+                INSERT INTO changed_levels VALUES(OLD.gd_id) ON CONFLICT DO NOTHING;
+                INSERT INTO changed_levels VALUES(NEW.gd_id) ON CONFLICT DO NOTHING;
+                INSERT INTO changed_videos SELECT NEW.video_key WHERE NEW.video_key IS NOT NULL
+                    AND (OLD.video_key IS NOT NEW.video_key OR OLD.origin_id!=NEW.origin_id)
+                    ON CONFLICT DO NOTHING;
+            END""")
 
     def event(self, entity, key, name, previous, current):
         self.db.execute("""INSERT INTO events(observed_at,entity,identifier,event,previous,current)
@@ -73,6 +95,8 @@ class Importer:
         old = self.levels[gd_id]
         if old["global_id"] != global_id:
             raise ValueError(f"Conflicting Global IDs for GD ID {gd_id}")
+        if (old["name"], old["position"]) == (name, position):
+            return
         for key, value in (("name", name), ("position", position)):
             if old[key] != value:
                 self.event("level", gd_id, key, old[key], value)
@@ -149,6 +173,7 @@ class Importer:
             SELECT video_key,source,origin_id FROM confirmations
              WHERE video_key IS NOT NULL AND video_key IN (
                 SELECT video_key FROM confirmations WHERE video_key IS NOT NULL
+                AND video_key IN (SELECT video_key FROM changed_videos)
                 GROUP BY video_key HAVING min(source)<>max(source))
              GROUP BY video_key,source,origin_id ORDER BY video_key""")
         for key, matches in itertools.groupby(rows, key=lambda r: r[0]):
@@ -194,8 +219,12 @@ class Importer:
                             ((a, b, count) for (a, b), count in conflicts.items()))
         return {oid: root(oid) for oid in parent}
 
-    def resolve(self):
+    def resolve(self, *, full=False):
+        if full:
+            self.db.execute("""INSERT OR IGNORE INTO changed_videos
+                SELECT video_key FROM confirmations WHERE video_key IS NOT NULL""")
         owners = self.components()
+        self.db.execute("DELETE FROM changed_videos")
         counts = dict(self.db.execute("""SELECT origin_id,count(*) FROM confirmations
                                           WHERE deleted=0 GROUP BY origin_id"""))
         # Профили не теряют привязку к своему исходному ID после объединения.
@@ -220,6 +249,8 @@ class Importer:
             profiles = sorted(groups.get(oid, []), key=lambda p: p["origin"])
             if row["redirect_to"] != target:
                 self.event("player", oid, "redirect", row["redirect_to"], target)
+                self.db.execute("""INSERT OR IGNORE INTO changed_levels
+                    SELECT gd_id FROM confirmations WHERE origin_id=?""", (oid,))
             nick, country = self.summary(profiles or [self.profiles[oid]])
             old_profiles = json.loads(row["profiles"])
             if old_profiles and profiles != old_profiles:
@@ -235,7 +266,7 @@ class Importer:
             if old != values:
                 self.db.execute("""UPDATE players SET nickname=?,initial_country=?,initial_at=?,
                       country=?,profiles=?,possible_matches=?,redirect_to=? WHERE id=?""", (*values, oid))
-        self.build_achievements()
+        self.build_achievements(full=full)
 
     @staticmethod
     def summary(profiles):
@@ -248,7 +279,11 @@ class Importer:
         # Counter оставляет равные значения в порядке первого появления.
         return main["name"], Counter(flags).most_common(1)[0][0] if flags else None
 
-    def build_achievements(self):
+    def build_achievements(self, *, full=False):
+        if full:
+            self.db.execute("INSERT OR IGNORE INTO changed_levels SELECT gd_id FROM levels")
+        if not self.db.execute("SELECT 1 FROM changed_levels LIMIT 1").fetchone():
+            return
         # Без видео у каждой записи свой ключ. Повторные ролики с разными
         # идентификаторами учитываются отдельно даже на одном уровне.
         self.db.execute("DROP TABLE IF EXISTS temp.membership")
@@ -256,14 +291,16 @@ class Importer:
             SELECT c.id, coalesce(p.redirect_to,p.id) AS pid,
                 min(c.id) OVER (PARTITION BY coalesce(p.redirect_to,p.id),c.gd_id,
                     coalesce(c.video_key,c.id)) AS aid
-            FROM confirmations c JOIN players p ON p.id=c.origin_id""")
+            FROM confirmations c JOIN players p ON p.id=c.origin_id
+            WHERE c.gd_id IN (SELECT gd_id FROM changed_levels)""")
         self.db.execute("CREATE UNIQUE INDEX member_id ON membership(id)")
         self.db.execute("""UPDATE confirmations SET achievement_id=m.aid
             FROM membership m WHERE confirmations.id=m.id AND confirmations.achievement_id IS NOT m.aid""")
-        self.db.execute("DELETE FROM achievements")
+        self.db.execute("DELETE FROM achievements WHERE gd_id IN (SELECT gd_id FROM changed_levels)")
         self.db.execute("""INSERT INTO achievements
             SELECT m.aid,m.pid,c.gd_id,max(c.progress),
                 CASE WHEN max(c.kind='verification') THEN 'verification'
                      WHEN max(c.progress)=100 THEN 'completion' ELSE 'progress' END, c.video_key
             FROM membership m JOIN confirmations c ON c.id=m.id GROUP BY m.aid""")
         self.db.execute("DROP TABLE membership")
+        self.db.execute("DELETE FROM changed_levels")

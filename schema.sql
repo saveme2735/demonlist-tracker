@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS confirmations (
 CREATE INDEX IF NOT EXISTS by_video ON confirmations(video_key,source) WHERE video_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS by_achievement ON confirmations(achievement_id);
 CREATE INDEX IF NOT EXISTS by_origin ON confirmations(origin_id,deleted);
+CREATE INDEX IF NOT EXISTS confirmations_by_level ON confirmations(gd_id);
 
 CREATE VIEW IF NOT EXISTS global_record_points AS
 SELECT c.id AS confirmation_id, c.gd_id, c.progress,
