@@ -1,0 +1,351 @@
+"""Выгрузка Global Demonlist (Classic) через https://demonlist.org/api-docs."""
+
+import argparse
+import csv
+import http.client
+import json
+import re
+import sqlite3
+import sys
+import time
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+SITE = "https://demonlist.org"
+PAGE_SIZE = 50
+DATA_DIR = Path(__file__).resolve().parent / "data"
+LEVELS_FILE = "levels.json"
+CACHE_FILE = ".demonlist-progress.sqlite3"
+CATALOG_FILE = "catalog.json"
+
+# Названия в API отличаются от имён SVG, включая отдельные флаги регионов.
+FLAGS = dict(pair.split(":") for pair in """
+Afghanistan:af Albania:al Algeria:dz Andorra:ad Argentina:ar Armenia:am Aruba:aw
+Australia:au Austria:at Azerbaijan:az Bahamas:bs Bahrain:bh Bangladesh:bd Belarus:by
+Belgium:be Bolivia:bo Bosnia-and-Herzegovina:ba Brazil:br Bulgaria:bg Cambodia:kh
+Canada:ca Canary-Islands:ic Cape-Verde:cv Chile:cl China:cn Colombia:co Costa-Rica:cr
+Croatia:hr Cuba:cu Cyprus:cy Czech-Republic:cz Denmark:dk Dominican-Republic:do
+Ecuador:ec Egypt:eg El-Salvador:sv England:gb-eng Estonia:ee Ethiopia:et Finland:fi
+France:fr Gabon:ga Gambia:gm Georgia:ge Germany:de Ghana:gh Gibraltar:gi Greece:gr
+Greenland:gl Guam:gu Guatemala:gt Guernsey:gg Guyana:gy Haiti:ht Honduras:hn
+Hong-Kong:hk Hungary:hu Iceland:is India:in Indonesia:id Iran:ir Iraq:iq Ireland:ie
+Isle-of-Man:im Israel:il Italy:it Jamaica:jm Japan:jp Jordan:jo Kazakhstan:kz Kenya:ke
+Kosovo:xk Kuwait:kw Kyrgyzstan:kg Laos:la Latvia:lv Lebanon:lb Libya:ly Liechtenstein:li
+Lithuania:lt Luxembourg:lu Macedonia:mk Malaysia:my Maldives:mv Mali:ml Malta:mt
+Mexico:mx Moldova:md Mongolia:mn Montenegro:me Morocco:ma Myanmar:mm Nepal:np
+Netherlands:nl New-Zealand:nz Nicaragua:ni Nigeria:ng Norway:no Oman:om Pakistan:pk
+Palestine:ps Panama:pa Paraguay:py Peru:pe Philippines:ph Poland:pl Portugal:pt
+Puerto-Rico:pr Qatar:qa Republic-of-the-Congo:cg Romania:ro Russia:ru
+Saint-Vincent-and-the-Grenadines:vc San-Marino:sm Saudi-Arabia:sa Scotland:gb-sct
+Senegal:sn Serbia:rs Singapore:sg Slovakia:sk Slovenia:si Somalia:so South-Africa:za
+South-Korea:kr Spain:es Sudan:sd Sweden:se Switzerland:ch Syria:sy Taiwan:tw
+Tajikistan:tj Thailand:th Togo:tg Trinidad-and-Tobago:tt Tunisia:tn Turkey:tr
+Turkmenistan:tm Ukraine:ua United-Arab-Emirates:ae United-Kingdom:gb United-States:us
+Uruguay:uy Uzbekistan:uz Venezuela:ve Vietnam:vn Wales:gb-wls Yemen:ye Zambia:zm
+""".split())
+
+
+class API:
+    """Один поток запросов с паузами и повтором при временных сбоях."""
+
+    def __init__(self):
+        self.conn = http.client.HTTPSConnection("api.demonlist.org", timeout=30)
+        self.next_request = 0.0
+
+    def close(self):
+        self.conn.close()
+
+    def get(self, path, **params):
+        url = path + ("?" + urlencode(params) if params else "")
+        for attempt in range(6):
+            time.sleep(max(0, self.next_request - time.monotonic()))
+            self.next_request = time.monotonic() + 0.30
+            delay = 2 ** attempt
+            try:
+                self.conn.request("GET", url, headers={
+                    "Accept": "application/json", "User-Agent": "DemonlistExport/1.0"
+                })
+                response = self.conn.getresponse()
+                body = response.read()
+                status = response.status
+                reset = response.getheader("RateLimit-Reset", "")
+                if response.getheader("RateLimit-Remaining") == "0" and reset.isdigit():
+                    self.next_request = time.monotonic() + int(reset) + 1
+                if status == 429:
+                    wait = response.getheader("Retry-After") or reset
+                    delay = max(delay, int(wait) + 1 if wait.isdigit() else 61)
+                if status in (408, 429) or status >= 500:
+                    raise OSError(f"HTTP {status}")
+                if status == 404 and path == "/user/get":
+                    return {"country": None}
+                if status != 200:
+                    raise RuntimeError(f"{url} — HTTP {status}")
+                result = json.loads(body)
+                if result.get("message") != "success":
+                    raise RuntimeError(f"{url} — {result.get('message')}")
+                return result["data"]
+            except (OSError, http.client.HTTPException, json.JSONDecodeError) as error:
+                self.close()
+                if attempt == 5:
+                    raise RuntimeError(f"Не удалось получить {url} — {error}") from error
+                print(f"{error}. Повтор через {delay} с.", file=sys.stderr)
+                time.sleep(delay)
+
+
+def get_levels(api):
+    levels = []
+    ids = set()
+    while True:
+        page = api.get("/level/classic/list", offset=len(levels), limit=500)["levels"]
+        if not page:
+            break
+        for level in page:
+            if level["id"] in ids:
+                raise RuntimeError("Рейтинг изменился при загрузке. Перезапустите скрипт.")
+            ids.add(level["id"])
+            levels.append(level)
+    if not levels:
+        raise RuntimeError("API вернул пустой рейтинг.")
+    return sorted(levels, key=lambda level: level["placement"])
+
+
+def get_records(api, level_id):
+    # При изменении списка между запросами страницы могут пересекаться.
+    for _ in range(3):
+        records = []
+        total = None
+        while total is None or len(records) < total:
+            page = api.get("/level/classic/record/list", level_id=level_id,
+                           limit=PAGE_SIZE, offset=len(records))
+            if total is None:
+                total = page["total_count"]
+                completed = page["completed_count"]
+            if (total, completed) != (page["total_count"], page["completed_count"]):
+                break
+            if not page["records"]:
+                break
+            records.extend(page["records"])
+        if (len(records) == total == len({r["id"] for r in records})
+                and sum(r["percent"] == 100 for r in records) == completed):
+            return records
+    raise RuntimeError(f"Количество записей для уровня ID {level_id} не совпало с API.")
+
+
+def video_links(value):
+    """Возвращает ссылку на доказательство и отдельно ссылку на YouTube."""
+    url = (value or "").strip()
+    if not url:
+        return None, None
+    # В части старых записей ссылка целиком попала внутрь параметра v.
+    url = re.sub(r"^https?://(?:www\.)?youtube\.com/watch\?v=(?=https?://)", "", url, flags=re.I)
+    url = url.replace("&amp;", "&").split(maxsplit=1)[0]
+    short = re.fullmatch(r"([\w-]{11})(?:[?&](.*))?", url, re.ASCII)
+    if short:
+        url = "https://www.youtube.com/watch?v=" + short[1]
+        if short[2]:
+            url += "&" + short[2]
+    elif re.match(r"^(?:(?:www|m|music)\.)?youtu(?:be\.com|\.be)/", url, re.I):
+        url = "https://" + url
+    url = re.sub(r"^(https?://youtu\.be)([\w-]{11})(?=[?&#]|$)", r"\1/\2", url)
+    url = re.sub(r"^(https?://youtu\.be/[\w-]{11})&", r"\1?", url)
+    url = re.sub(r"([?&]v=[\w-]{11})\?", r"\1&", url)
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").rstrip(".")
+    except ValueError:
+        return None, None
+    if parts.scheme not in ("https", "http") or "." not in host:
+        return None, None
+    if host in ("youtu.be", "www.youtu.be"):
+        code = parts.path.strip("/").split("/")[0]
+    elif host in ("youtube.com", "www.youtube.com", "m.youtube.com",
+                  "music.youtube.com", "www.youtube-nocookie.com"):
+        code = parse_qs(parts.query).get("v", [""])[0]
+        match = re.match(r"^/(?:shorts|live|embed|v)/([\w-]+)", parts.path)
+        if match:
+            code = match[1]
+    else:
+        return url, None
+    if not re.fullmatch(r"[\w-]{11}", code, re.ASCII):
+        return None, None
+    return url, url
+
+
+def player(user_id, name, country, percent, video):
+    country = None if country == "Unknown" else country
+    flag = FLAGS.get(country)
+    video_url, youtube_url = video_links(video)
+    result = {
+        "user_id": user_id,
+        "nickname": name,
+        "profile_url": f"{SITE}/profile/{user_id}",
+        "country": country,
+        "flag_url": f"{SITE}/img/flags/{flag}.svg" if flag else None,
+        "progress": percent,
+        "video_url": video_url,
+        "youtube_url": youtube_url,
+    }
+    if video and video != video_url:
+        result["source_video"] = video
+    return result
+
+
+def format_level(level, records, countries):
+    verifier = level["verifier"]
+    uid = verifier["user_id"]
+    verification = player(uid, verifier["username"], countries[uid], 100,
+                          level["verification_url"])
+    completions, partial = [], []
+    for row in records:
+        user = row["user"]
+        entry = player(user["id"], user["username"], user["country"],
+                       row["percent"], row.get("video_url"))
+        entry["record_id"] = row["id"]
+        (completions if row["percent"] == 100 else partial).append(entry)
+    return {
+        "id": level["id"],
+        "name": level["name"],
+        "position": level["placement"],
+        "level_url": f"{SITE}/classic/{level['placement']}",
+        "verification_url": verification["video_url"],
+        "verifier": verification,
+        "first_listed_100_url": completions[0]["video_url"] if completions else None,
+        "completions": completions,
+        "partial_progress": partial,
+    }
+
+
+def csv_row(writer, values):
+    # Защита от интерпретации ников и названий как формул Excel.
+    def safe(value):
+        if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+            return "'" + value
+        return value
+    writer.writerow([safe(v) for v in values])
+
+
+def export(output, levels):
+    files = [output / name for name in (LEVELS_FILE, "levels.csv", "records.csv")]
+    temp = [p.with_suffix(p.suffix + ".tmp") for p in files]
+    full_count = partial_count = 0
+    with temp[0].open("w", encoding="utf-8") as data, \
+            temp[1].open("w", encoding="utf-8-sig", newline="") as summary, \
+            temp[2].open("w", encoding="utf-8-sig", newline="") as details:
+        ls = csv.writer(summary, delimiter=";")
+        rs = csv.writer(details, delimiter=";")
+        base = ["Позиция", "Уровень", "ID уровня", "Страница уровня", "Видео верификации"]
+        ls.writerow(base + ["Верификатор", "Профиль", "Видео первого 100% в списке",
+                            "Прохождений 100%", "Неполных записей"])
+        rs.writerow(base + ["Тип", "Ник", "Профиль", "Страна", "Флаг", "Прогресс (%)",
+                            "YouTube", "Видео", "ID игрока", "ID записи"])
+        data.write("[\n")
+        for i, level in enumerate(levels):
+            if i:
+                data.write(",\n")
+            json.dump(level, data, ensure_ascii=False, indent=2)
+            common = [level[k] for k in ("position", "name", "id", "level_url", "verification_url")]
+            verifier = level["verifier"]
+            full, partial = level["completions"], level["partial_progress"]
+            full_count += len(full)
+            partial_count += len(partial)
+            csv_row(ls, common + [verifier["nickname"], verifier["profile_url"],
+                                  level["first_listed_100_url"], len(full), len(partial)])
+            for kind, rows in (("Верификация", [verifier]), ("Прохождение", full),
+                               ("Прогресс", partial)):
+                for row in rows:
+                    csv_row(rs, common + [kind, row["nickname"], row["profile_url"],
+                            row["country"], row["flag_url"], row["progress"], row["youtube_url"],
+                            row["video_url"], row["user_id"], row.get("record_id")])
+        data.write("\n]\n")
+    for src, dest in zip(temp, files):
+        src.replace(dest)
+    print(f"Прохождений на 100% — {full_count}, неполных записей — {partial_count}.")
+
+
+def download(api, db, levels, output):
+    db.execute("CREATE TABLE IF NOT EXISTS records (level_id INTEGER PRIMARY KEY, rows_json TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY, country TEXT)")
+    countries = dict(db.execute("SELECT id, country FROM profiles"))
+
+    def cached(level_id):
+        row = db.execute("SELECT rows_json FROM records WHERE level_id=?", (level_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    for i, level in enumerate(levels, 1):
+        lid = level["id"]
+        rows = cached(lid)
+        if rows is None:
+            rows = get_records(api, lid)
+            with db:
+                db.execute("INSERT INTO records VALUES (?, ?)", (lid, json.dumps(rows, ensure_ascii=False)))
+            print(f"[{i}/{len(levels)}] #{level['placement']} {level['name']} — {len(rows)} зап.",
+                  flush=True)
+        for row in rows:
+            user = row["user"]
+            countries[user["id"]] = user["country"]
+
+    # Список уровней не содержит стран верификаторов. Запрашиваем только недостающие.
+    missing = sorted({level["verifier"]["user_id"] for level in levels} - countries.keys())
+    if missing:
+        print(f"Уточняю страны верификаторов по профилям — {len(missing)}.", flush=True)
+    for i, uid in enumerate(missing, 1):
+        countries[uid] = api.get("/user/get", id=uid)["country"]
+        with db:
+            db.execute("INSERT INTO profiles VALUES (?, ?)", (uid, countries[uid]))
+        if i % 25 == 0:
+            print(f"Профили — {i}/{len(missing)}", flush=True)
+    export(output, (format_level(level, cached(level["id"]), countries) for level in levels))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--limit", type=int, help="Скачать первые N уровней")
+    selection.add_argument("--positions", type=int, nargs="+", help="Выбрать позиции, например 1 8 173")
+    parser.add_argument("--out", type=Path, help="Папка результата")
+    parser.add_argument("--fresh", action="store_true", help="Начать заново, без сохранённого прогресса")
+    args = parser.parse_args()
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit должен быть положительным")
+    subset = args.limit is not None or args.positions is not None
+    output = args.out or (DATA_DIR.with_name("sample") if subset else DATA_DIR)
+    output = output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    cache = output / CACHE_FILE
+    with closing(API()) as api:
+        print("Получаю рейтинг Global Demonlist…", flush=True)
+        levels = get_levels(api)[:args.limit]
+        if args.positions:
+            selected = set(args.positions)
+            levels = [level for level in levels if level["placement"] in selected]
+            absent = selected - {level["placement"] for level in levels}
+            if absent:
+                parser.error(f"В рейтинге нет позиций {sorted(absent)}")
+        print(f"Уровней для загрузки — {len(levels)}. Папка — {output}", flush=True)
+        # Пока выгрузка не завершена, консоль связывает ID из SQLite с именами уровней.
+        if output == DATA_DIR and not subset:
+            catalog = output / CATALOG_FILE
+            temp = catalog.with_suffix(".json.tmp")
+            temp.write_text(json.dumps(levels, ensure_ascii=False, indent=2), encoding="utf-8")
+            temp.replace(catalog)
+        if cache.exists() and args.fresh:
+            cache.unlink()
+        if cache.exists():
+            print("Продолжаю с последнего сохранённого уровня.", flush=True)
+        with closing(sqlite3.connect(cache)) as db:
+            download(api, db, levels, output)
+    cache.unlink()
+    print(f"Готово. Файлы levels.json, levels.csv и records.csv сохранены в {output}")
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("\nОстановлено. Для продолжения запустите ту же команду.")
+    except (RuntimeError, OSError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
+        sys.exit(f"Ошибка — {exc}\nДля продолжения запустите ту же команду.")

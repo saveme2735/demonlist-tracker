@@ -1,0 +1,151 @@
+import csv
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing, redirect_stdout
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import console
+import demonlist as dl
+
+
+def level(lid, position):
+    return {"id": lid, "placement": position, "name": "=test;тест",
+            "verifier": {"user_id": 8, "username": "Verifier"},
+            "verification_url": "abcdefghijk"}
+
+
+def row(rid, percent=100):
+    return {"id": rid, "percent": percent,
+            "user": {"id": rid, "country": "Unknown", "username": "Player"}}
+
+
+def page(rows, total, completed):
+    return {"records": rows, "total_count": total, "completed_count": completed}
+
+
+class ExportTests(unittest.TestCase):
+    def test_console_reads_download_and_switches_to_json(self):
+        self.assertEqual(console.DEFAULT_FILE, dl.DATA_DIR / "levels.json")
+        api = Mock()
+        levels = [level(10, 1), level(12, 2)]
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder).resolve() / "data"
+            path = data / "levels.json"
+            with patch.object(dl, "DATA_DIR", data), patch.object(console, "DEFAULT_FILE", path), \
+                    patch.object(dl, "API", return_value=api), patch.object(dl, "get_levels", return_value=levels), \
+                    patch("sys.argv", ["program"]), redirect_stdout(io.StringIO()) as log:
+                api.get.side_effect = [page([row(9)], 1, 1), KeyboardInterrupt()]
+                with self.assertRaises(KeyboardInterrupt):
+                    dl.main()
+                original_cache = (data / dl.CACHE_FILE).read_bytes()
+
+                def commands():
+                    yield "#2"
+                    yield "#1"
+                    yield "викторы"
+                    yield "уровень"
+                    self.assertEqual(original_cache, (data / dl.CACHE_FILE).read_bytes())
+                    api.get.side_effect = [page([], 0, 0), {"country": "Russia"}]
+                    dl.main()
+                    yield "#2"
+                    yield "выход"
+
+                with patch("builtins.input", side_effect=commands()):
+                    console.main()
+                self.assertIn("записи ещё не скачаны", log.getvalue())
+                self.assertIn("Player", log.getvalue())
+                self.assertIn("Викторов — 0", log.getvalue())
+                self.assertIn(str(path), log.getvalue())
+                self.assertFalse((data / dl.CACHE_FILE).exists())
+
+    def test_rank_gap_and_list_pagination(self):
+        api = Mock()
+        api.get.side_effect = [{"levels": [level(5, 1)]}, {"levels": [level(6, 3)]},
+                               {"levels": []}]
+        self.assertEqual([x["placement"] for x in dl.get_levels(api)], [1, 3])
+        self.assertEqual([c.kwargs["offset"] for c in api.get.call_args_list], [0, 1, 2])
+
+    def test_no_missing_last_page(self):
+        api = Mock()
+        records = [row(i) for i in range(1, 51)] + [row(51, 77)]
+        api.get.side_effect = [page(records[:50], 51, 50), page(records[50:], 51, 50)]
+        result = dl.format_level(level(1, 1), dl.get_records(api, 1), {8: "United-States"})
+        self.assertEqual(api.get.call_args.kwargs["offset"], 50)
+        self.assertEqual(len(result["completions"]), 50)
+        self.assertEqual(result["partial_progress"][0]["progress"], 77)
+        self.assertIsNone(result["partial_progress"][0]["country"])
+        self.assertIsNone(result["first_listed_100_url"])
+        self.assertTrue(result["verifier"]["flag_url"].endswith("/us.svg"))
+
+    def test_duplicate_and_missing_records_are_retried(self):
+        api = Mock()
+        api.get.side_effect = [page([row(1), row(1)], 2, 2), page([], 2, 2),
+                               page([row(1), row(2)], 2, 2)]
+        self.assertEqual(len(dl.get_records(api, 2)), 2)
+        self.assertEqual(api.get.call_count, 3)
+        api.get.side_effect = None
+        api.get.return_value = page([row(4)], 1, 0)
+        with self.assertRaises(RuntimeError):
+            dl.get_records(api, 2)
+
+    def test_resume_and_export(self):
+        api = Mock()
+        levels = [level(10, 1), level(12, 2)]
+        with tempfile.TemporaryDirectory() as path:
+            output = Path(path)
+            cache = output / "cache.db"
+            api.get.side_effect = [page([row(9)], 1, 1), KeyboardInterrupt()]
+            with closing(sqlite3.connect(cache)) as db, self.assertRaises(KeyboardInterrupt):
+                dl.download(api, db, levels, output)
+            self.assertFalse((output / "levels.json").exists())
+            api.reset_mock()
+            api.get.side_effect = [page([], 0, 0), {"country": "Russia"}]
+            with closing(sqlite3.connect(cache)) as db:
+                dl.download(api, db, levels, output)
+            self.assertEqual(api.get.call_count, 2)
+            self.assertEqual(api.get.call_args_list[0].kwargs["level_id"], 12)
+            data = json.loads((output / "levels.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(data[0]["completions"]), 1)
+            self.assertEqual(data[1]["completions"], [])
+            self.assertEqual(data[0]["verifier"]["country"], "Russia")
+            with (output / "records.csv").open(encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f, delimiter=";"))
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(rows[0]["Уровень"], "'=test;тест")
+
+    def test_links(self):
+        youtube = "https://www.youtube.com/watch?v="
+        for raw, expected in [
+            ("abcdefghijk", youtube + "abcdefghijk"),
+            ("abcdefghijk?t=32", youtube + "abcdefghijk&t=32"),
+            (youtube + "abcdefghijk?t=32", youtube + "abcdefghijk&t=32"),
+            ("https://youtu.be/abcdefghijk&t=32", "https://youtu.be/abcdefghijk?t=32"),
+            ("https://youtu.beabcdefghijk", "https://youtu.be/abcdefghijk"),
+            (youtube + "https://www.youtube.com/live/abcdefghijk",
+             "https://www.youtube.com/live/abcdefghijk"),
+        ]:
+            self.assertEqual(dl.video_links(raw), (expected, expected))
+        twitch = "https://www.twitch.tv/videos/123456"
+        self.assertEqual(dl.video_links(youtube + twitch), (twitch, None))
+        for raw in (None, "", "https://www.", "https://youtu.be/"):
+            self.assertEqual(dl.video_links(raw), (None, None))
+
+    @patch("demonlist.time.sleep")
+    def test_rate_limit(self, sleep):
+        api = dl.API()
+        api.conn = Mock()
+        limited = Mock(status=429)
+        limited.getheader.side_effect = lambda k, d=None: {"Retry-After": "9"}.get(k, d)
+        ok = Mock(status=200)
+        ok.read.return_value = b'{"message":"success","data":{"levels":[]}}'
+        api.conn.getresponse.side_effect = [limited, ok]
+        self.assertEqual(api.get("/level/classic/list"), {"levels": []})
+        sleep.assert_any_call(10)
+
+
+if __name__ == "__main__":
+    unittest.main()
