@@ -2,9 +2,9 @@
 
 ## English
 
-1. Sign in to GitHub with access to this private repository and [download the Windows x64 ZIP](https://github.com/saveme2735/demonlist-tracker/blob/cpp-downloader/portable/DemonlistTracker-Windows-x64.zip).
+1. [Download the Windows x64 ZIP from the latest release](https://github.com/saveme2735/demonlist-tracker/releases/latest). The `with-database` ZIP includes a ready-to-use database.
 2. Extract the entire archive and open `console.cmd`. Windows 10 (1903+) and Windows 11 x64. No installation required.
-3. Run `update` to download the database, or copy the `data` folder from the [archive with a ready-to-use database](https://github.com/saveme2735/demonlist-tracker/releases/tag/windows-partial-v1) next to `console.cmd`. You can search offline once the database is in place.
+3. If you chose the smaller ZIP, run `update` or copy an existing `data` folder next to `console.cmd`. You can search offline once the database is in place.
 
 | Command | What it does |
 | --- | --- |
@@ -23,9 +23,9 @@ Profiles show total completion points and worldwide and country ranks. Each curr
 
 ## Русский
 
-1. Войдите в GitHub с аккаунта, у которого есть доступ к приватному репозиторию, и [скачайте ZIP для Windows x64](https://github.com/saveme2735/demonlist-tracker/blob/cpp-downloader/portable/DemonlistTracker-Windows-x64.zip).
+1. [Скачайте ZIP для Windows x64 из последнего релиза](https://github.com/saveme2735/demonlist-tracker/releases/latest). В архиве `with-database` уже есть готовая база.
 2. Распакуйте весь архив и откройте `console.cmd`. Поддерживаются Windows 10 (1903+) и Windows 11 x64. Установка не нужна.
-3. Введите `update`, чтобы скачать базу, или скопируйте папку `data` из [архива с готовой базой](https://github.com/saveme2735/demonlist-tracker/releases/tag/windows-partial-v1) рядом с `console.cmd`. Когда база на месте, поиск работает без интернета.
+3. Если скачали компактный ZIP, введите `update` или скопируйте существующую папку `data` рядом с `console.cmd`. Когда база на месте, поиск работает без интернета.
 
 | Команда | Что делает |
 | --- | --- |
