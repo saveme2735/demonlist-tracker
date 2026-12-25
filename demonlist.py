@@ -13,6 +13,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+import api_http
+
 SITE = "https://demonlist.org"
 PAGE_SIZE = 50
 DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -51,7 +53,7 @@ class API:
     """Один поток запросов с паузами и повтором при временных сбоях."""
 
     def __init__(self):
-        self.conn = http.client.HTTPSConnection("api.demonlist.org", timeout=30)
+        self.conn = api_http.connect("api.demonlist.org", timeout=30)
         self.next_request = 0.0
 
     def close(self):
@@ -64,10 +66,9 @@ class API:
             self.next_request = time.monotonic() + 0.30
             delay = 2 ** attempt
             try:
-                self.conn.request("GET", url, headers={
+                response = api_http.fetch(self.conn, url, headers={
                     "Accept": "application/json", "User-Agent": "DemonlistExport/1.0"
                 })
-                response = self.conn.getresponse()
                 body = response.read()
                 status = response.status
                 reset = response.getheader("RateLimit-Reset", "")

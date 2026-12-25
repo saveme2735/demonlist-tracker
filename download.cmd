@@ -2,6 +2,10 @@
 setlocal
 chcp 65001 >nul
 set "PYTHONUTF8=1"
+if exist "%~dp0runtime\python.exe" (
+    "%~dp0runtime\python.exe" -X utf8 -u "%~dp0demonlist.py" %*
+    goto finish
+)
 set "PYEXE="
 where.exe py.exe >nul 2>nul
 if not errorlevel 1 (

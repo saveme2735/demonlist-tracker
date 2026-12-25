@@ -1,6 +1,10 @@
 #pragma once
 #include <windows.h>
+#ifdef BUNDLED_SQLITE
+#include <sqlite3.h>
+#else
 #include <winsqlite/winsqlite3.h>
+#endif
 #include <filesystem>
 #include <memory>
 #include <stdexcept>

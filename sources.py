@@ -12,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from pathlib import Path
 
+import api_http
+
 ROOT = Path(__file__).resolve().parent / "data"
 DB_NAME = "demonlist.sqlite3"
 SITES = ("aredl", "pointercrate")
@@ -41,12 +43,11 @@ class Client:
             if self.stop.is_set():
                 raise RuntimeError("Download interrupted")
             if not hasattr(self.local, "conn"):
-                self.local.conn = http.client.HTTPSConnection(self.host, timeout=40)
+                self.local.conn = api_http.connect(self.host, timeout=40)
             conn = self.local.conn
             delay = 2 ** attempt
             try:
-                conn.request("GET", path, headers=HEADERS)
-                resp = conn.getresponse()
+                resp = api_http.fetch(conn, path, HEADERS)
                 raw = resp.read()
                 if resp.status == 429:
                     wait = resp.getheader("Retry-After", "")

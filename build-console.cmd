@@ -7,5 +7,5 @@ if errorlevel 1 (
 )
 cmake.exe -S "%~dp0." -B "%~dp0build" -A x64
 if errorlevel 1 exit /b 1
-cmake.exe --build "%~dp0build" --config Release --parallel
+cmake.exe --build "%~dp0build" --config Release
 exit /b %ERRORLEVEL%
