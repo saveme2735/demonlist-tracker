@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "countries.hpp"
 #include <set>
 
 namespace tracker {
@@ -147,8 +148,39 @@ string grouped(Id value) {
     return out;
 }
 
+string findCountryCode(const string& name) {
+    const auto key = normalize(name);
+    for (const auto& [code, label] : Countries) {
+        if (key == normalize(code) || key == normalize(label)) return code;
+    }
+    // Some imported flags have an ISO code but no display name in the console.
+    if (key.size() == 2 && key.find_first_not_of("abcdefghijklmnopqrstuvwxyz") == string::npos) {
+        string code = key;
+        for (auto& c : code) c = static_cast<char>(c - 'a' + 'A');
+        return code;
+    }
+    return {};
+}
+
 // Called only by the hardest command, never when opening a level or profile.
-void hardest(const Database& db, Level level, Id pid) {
+void hardest(const Database& db, Level level, Id pid, const string& args) {
+    const auto [modifier, requested] = split(args);
+    if (!args.empty() && (modifier != "country" || (requested.empty() && !pid))) {
+        cout << "Use 'hardest' or 'hardest country US'.\n";
+        return;
+    }
+    string playerCountry;
+    if (pid && !args.empty()) {
+        auto q = db.query("SELECT country FROM players WHERE id=?", pid);
+        if (q.next()) playerCountry = q.text(0);
+    }
+    const bool byCountry = !args.empty();
+    const auto region = requested.empty() ? playerCountry : findCountryCode(requested);
+    if (byCountry && region.empty()) {
+        cout << (requested.empty() ? "This player has no known country. Enter a country code, e.g. 'hardest country US'.\n"
+                                    : "Country not recognized. Try a country code, e.g. 'hardest country US'.\n");
+        return;
+    }
     if (pid) {
         auto q = db.query(R"(
             SELECT l.gd_id,l.name,l.position,l.pointer_position,l.global_id
@@ -166,28 +198,45 @@ void hardest(const Database& db, Level level, Id pid) {
         cout << "Hardest level comparison unavailable — this level has no current Global rank.\n";
         return;
     }
-    auto q = db.query(R"(
+    const string population = byCountry ?
+        R"(players p CROSS JOIN achievements a ON a.player_id=p.id
+           JOIN levels l ON l.gd_id=a.gd_id
+           WHERE p.country=?3 AND p.redirect_to IS NULL AND )" :
+        R"(levels l CROSS JOIN achievements a ON a.gd_id=l.gd_id WHERE )";
+    const auto sql = R"(
         WITH best AS (
             SELECT a.player_id,min(l.position) AS best_rank,max(l.gd_id=?1) AS has_level
-            FROM levels l CROSS JOIN achievements a ON a.gd_id=l.gd_id
-            WHERE l.position IS NOT NULL AND a.progress=100 GROUP BY a.player_id
+            FROM )" + population + R"(l.position IS NOT NULL AND a.progress=100 GROUP BY a.player_id
         )
         SELECT count(*) FILTER (WHERE best_rank=?2 AND has_level),
                count(*) FILTER (WHERE best_rank>?2),count(*) FILTER (WHERE best_rank<?2),count(*)
-        FROM best)", level.gd, level.rank);
+        FROM best)";
+    auto q = byCountry ? db.query(sql.c_str(), level.gd, level.rank, region) :
+                         db.query(sql.c_str(), level.gd, level.rank);
     q.next();
     Id same = q.number(0), easier = q.number(1), harder = q.number(2), total = q.number(3);
-    if (pid) cout << "Other players with the same hardest level — " << grouped(same-1) << '\n';
+    if (byCountry) {
+        cout << "Country — " << country(region) << " (" << region << ")\n";
+        if (!total) {
+            cout << "No players in this country have a completed level currently ranked on Global.\n";
+            return;
+        }
+    }
+    const bool playerIncluded = pid && (!byCountry || playerCountry == region);
+    if (pid) cout << "Other players with the same hardest level — " << grouped(same - playerIncluded) << '\n';
     else cout << "Players with this level as their hardest — " << grouped(same) << '\n';
     cout << "Players whose hardest level is easier — " << grouped(easier)
          << "\nPlayers whose hardest level is harder — " << grouped(harder) << '\n';
-    if (same) {
+    if (same || pid) {
         Id rank = harder + 1;
+        const bool projected = pid && !playerIncluded;
+        if (projected) ++total;
         double percent = 100.0 * static_cast<double>(rank) / static_cast<double>(total);
         std::ostringstream top;
         if (percent >= 0.01) top << std::fixed;
         top << std::setprecision(2) << percent;
-        cout << "Rank by hardest level — #" << grouped(rank) << " of " << grouped(total)
+        cout << (projected ? "Projected rank by hardest level — #" : "Rank by hardest level — #")
+             << grouped(rank) << " of " << grouped(total)
              << " players  ·  Top " << top.str() << "%\n";
     }
 }
@@ -353,7 +402,7 @@ Navigation card(const Database& db, const Level& level, Id pid = 0) {
         if (cmd == "level" || cmd == "search") return {Action::Search, arg};
         if (cmd == "back" || cmd == "0") return {};
         if (cmd == "info") info();
-        else if (cmd == "hardest") hardest(db, level, pid);
+        else if (cmd == "hardest") hardest(db, level, pid, arg);
         else if (cmd == "history") history(db, level, pid);
         else if (pid && cmd == "links") links(db, pid);
         else if (pid && cmd == "conflicts") conflicts(db, pid);

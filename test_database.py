@@ -116,6 +116,33 @@ class DatabaseTests(unittest.TestCase):
         log = self.console("id 1234", "hardest")
         self.assertIn("no current Global rank", log)
 
+    def test_hardest_filters_by_country_in_player_and_level_cards(self):
+        with self.db:
+            Importer(self.db).level(9012, 3, "Easier", 8)
+        self.add(record(GLOBAL, 1, 1, None, gd=5678, country="PL"),
+                 record(GLOBAL, 2, 2, None, gd=5678, country="PL", verification=True),
+                 record(GLOBAL, 3, 3, None, country="PL"),
+                 record(GLOBAL, 4, 4, None, gd=9012, country="PL"),
+                 record(GLOBAL, 5, 5, None, gd=5678, country="US"),
+                 record(GLOBAL, 6, 6, None, gd=9012, country="US"),
+                 record(GLOBAL, 7, 7, None, percent=80, country="PL"))
+        profile = self.console("@1", "hardest country")
+        self.assertIn("Country — Poland (PL)", profile)
+        self.assertIn("Other players with the same hardest level — 1", profile)
+        self.assertIn("Players whose hardest level is easier — 1", profile)
+        self.assertIn("Players whose hardest level is harder — 1", profile)
+        self.assertIn("Rank by hardest level — #2 of 4 players  ·  Top 50.00%", profile)
+        level = self.console("#3", "hardest country United States")
+        self.assertIn("Country — United-States (US)", level)
+        self.assertIn("Players with this level as their hardest — 1", level)
+        self.assertIn("Rank by hardest level — #1 of 2 players  ·  Top 50.00%", level)
+        cross_country = self.console("@1", "hardest country us")
+        self.assertIn("Other players with the same hardest level — 1", cross_country)
+        self.assertIn("Projected rank by hardest level — #1 of 3 players  ·  Top 33.33%", cross_country)
+        empty = self.console("#3", "hardest country JP", "hardest country")
+        self.assertIn("No players in this country have a completed level", empty)
+        self.assertIn("Use 'hardest' or 'hardest country US'.", empty)
+
     def test_hardest_requires_ranked_completion(self):
         self.add(record(GLOBAL, 1, 1, None, percent=98),
                  record(GLOBAL, 2, 1, A, gd=5678))

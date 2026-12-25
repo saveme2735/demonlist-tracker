@@ -17,6 +17,7 @@ inline constexpr auto HomeMenu = R"menu(
 
 inline constexpr auto LevelMenu = R"menu(
   hardest         │  Compare players' hardest levels with this one
+  hardest country │  Compare within a country, e.g. hardest country US
   victors         │  List players who reached 100%
   progress        │  List players with progress below 100%
   player <name>   │  Find a victor by name on any site
@@ -40,6 +41,7 @@ inline constexpr auto LevelMenu = R"menu(
 
 inline constexpr auto PlayerMenu = R"menu(
   hardest         │  Compare your hardest level with other players
+  hardest country │  Compare within the player's country, or use hardest country US
   list            │  List all levels for this player
   completed       │  List completed levels
   progress        │  List levels with progress below 100%
