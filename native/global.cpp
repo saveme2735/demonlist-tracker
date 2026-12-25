@@ -170,11 +170,11 @@ void page(const vector<const Entry*>& rows, size_t start) {
              << std::right << ' ' << std::setw(3) << e.percent << "%   " << e.region << '\n';
     }
     cout << "Rows " << start+1 << "–" << end << " of " << rows.size()
-         << ". Enter a row number for the profile and video.\n";
+         << ". Type '" << start+1 << "' to see the profile and video for line " << start+1 << ".\n";
     if (end < rows.size()) cout << "Type 'next' for the next page.\n";
 }
 
-optional<string> commands(const Summary& level, const Records& records) {
+Navigation commands(const Summary& level, const Records& records) {
     describe(level, records);
     cout << GlobalMenu << '\n';
     vector<const Entry*> rows;
@@ -182,9 +182,10 @@ optional<string> commands(const Summary& level, const Records& records) {
     for (;;) {
         auto [cmd, arg] = split(prompt(level.name));
         if (cmd.empty()) continue;
-        if (quit(cmd)) return nullopt;
-        if (cmd == "level" || cmd == "search") return arg;
-        if (cmd == "back" || cmd == "0") return string{};
+        if (quit(cmd)) return {Action::Exit, {}};
+        if (cmd == "update" && arg.empty()) return {Action::Update, {}};
+        if (cmd == "level" || cmd == "search") return {Action::Search, arg};
+        if (cmd == "back" || cmd == "0") return {};
         if (cmd == "info") describe(level, records);
         else if (cmd == "countries") {
             vector<string> values;
@@ -230,19 +231,24 @@ vector<const Summary*> search(const vector<Summary>& levels, const string& text)
 }
 } // namespace
 
-void readGlobal(const fs::path& path, bool allowProgress) {
+Action readGlobal(const fs::path& path, bool allowProgress) {
     const auto cache = path.parent_path() / ".demonlist-progress.sqlite3";
     const auto catalog = path.parent_path() / "catalog.json";
     Database json;
     vector<Summary> levels;
     fs::path loaded;
     fs::file_time_type version{};
-    optional<string> pending = string{};
-    while (pending) {
+    Navigation pending;
+    while (pending.action == Action::Search) {
         const bool partial = !fs::is_regular_file(path);
         if (partial && !allowProgress) throw std::runtime_error("File not found — " + path.u8string());
-        if (partial && (!fs::exists(cache) || !fs::exists(catalog)))
-            throw std::runtime_error("Export not ready — " + path.u8string() + "\nRun download.cmd to download the data.");
+        if (partial && (!fs::is_regular_file(cache) || !fs::is_regular_file(catalog))) {
+            cout << "No local data yet. Type 'update' to download all three lists or 'exit' to quit.\n";
+            auto key = fold(prompt("Search"));
+            if (quit(key)) return Action::Exit;
+            if (key == "update") return Action::Update;
+            continue;
+        }
         const auto& file = partial ? catalog : path;
         auto updated = fs::last_write_time(file);
         if (loaded != file || updated != version) {
@@ -256,17 +262,19 @@ void readGlobal(const fs::path& path, bool allowProgress) {
                      << ready << " of " << levels.size() << " levels.\n"
                      << "Run download.cmd to resume. Your next search will include newly downloaded records.\n";
             } else cout << "Global Demonlist   ·   Levels in file — " << levels.size() << '\n' << path.u8string() << '\n';
+            if (allowProgress) cout << "Type 'update' to refresh all three lists.\n";
         }
-        if (pending->empty()) {
+        if (pending.query.empty()) {
             auto text = prompt("Level name or #rank ('exit' to quit)");
-            if (quit(fold(text))) return;
+            if (quit(fold(text))) return Action::Exit;
+            if (fold(text) == "update") return Action::Update;
             auto [cmd, arg] = split(text);
-            pending = cmd == "level" || cmd == "search" ? arg : text;
+            pending.query = cmd == "level" || cmd == "search" ? arg : text;
             // Recheck the file after input, including a download that finished while we waited.
             continue;
         }
-        auto hits = search(levels, *pending);
-        pending = string{};
+        auto hits = search(levels, pending.query);
+        pending.query.clear();
         if (hits.empty()) cout << NotFound;
         else if (hits.size() > 1) {
             for (size_t i = 0; i < hits.size() && i < 20; ++i)
@@ -280,5 +288,6 @@ void readGlobal(const fs::path& path, bool allowProgress) {
             else pending = commands(level, *records);
         }
     }
+    return pending.action;
 }
 } // namespace tracker

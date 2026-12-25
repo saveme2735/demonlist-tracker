@@ -101,9 +101,13 @@ def global_entries(level, gd_id):
         for row in rows:
             key = f"v:{level['id']}" if verifier else str(row["record_id"])
             country = row.get("country")
+            # Scores depend on rank. The global_record_points view computes them
+            # without recording every change of rank as a new player event.
+            raw = row.copy()
+            raw.pop("points", None)
             yield Entry(GLOBAL, key, gd_id, str(row["user_id"]), row["nickname"],
                         row["profile_url"], FLAGS.get(country, "").upper() or None,
-                        row["progress"], row.get("video_url"), verifier, row,
+                        row["progress"], row.get("video_url"), verifier, raw,
                         row.get("is_banned"), row.get("deleted"))
 
 

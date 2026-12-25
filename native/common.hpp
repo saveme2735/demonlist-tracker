@@ -28,6 +28,13 @@ struct Level {
     Id global;
 };
 
+enum class Action { Search, Update, Exit };
+
+struct Navigation {
+    Action action = Action::Search;
+    string query;
+};
+
 string trim(const string& s);
 string fold(const string& s);
 string normalize(string s);
@@ -40,6 +47,6 @@ string country(const string& code);
 string source(const string& site);
 string location(const Level& level);
 void showCountries(const vector<string>& values);
-void browse(const fs::path& path);
-void readGlobal(const fs::path& path, bool allowProgress);
+Action browse(const fs::path& path);
+Action readGlobal(const fs::path& path, bool allowProgress);
 } // namespace tracker

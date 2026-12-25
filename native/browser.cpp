@@ -243,10 +243,8 @@ void details(const Database& db, const Row& item, bool raw) {
         WHERE a.player_id=? AND a.gd_id=? ORDER BY a.progress DESC,a.id,c.source)", item.player, item.gd);
     Id previous = 0;
     while (q.next()) {
-        if (previous != q.number(0)) {
-            previous = q.number(0);
-            cout << "  Record " << previous << '\n';
-        }
+        if (previous && previous != q.number(0)) cout << '\n';
+        previous = q.number(0);
         cout << "    " << source(q.text(1)) << "  " << q.text(2) << "  " << q.number(3) << "%  "
              << q.text(4) << (q.number(11) ? "  [Banned]" : "") << (q.number(5) ? "  [Deleted]" : "")
              << "\n    Profile — " << q.text(9) << "  ·  Country — " << country(q.text(10))
@@ -273,7 +271,8 @@ void page(const vector<Row>& rows, size_t start) {
              << r.subject << (r.verification ? "  [Verification]" : "") << '\n';
     }
     cout << "Rows " << start+1 << "–" << end << " of " << rows.size()
-         << ". Enter a row number for confirmations and links.\n";
+         << ". Type '" << start+1 << "' for results and videos or 'data " << start+1
+         << "' for the original JSON.\n";
 }
 
 void history(const Database& db, const Level& level, Id pid) {
@@ -336,7 +335,7 @@ void conflicts(const Database& db, Id pid = 0) {
 }
 
 // A numeric pid selects a player card. Switching cards clears the current page.
-optional<string> card(const Database& db, const Level& level, Id pid = 0) {
+Navigation card(const Database& db, const Level& level, Id pid = 0) {
     vector<Row> rows;
     size_t start = 0;
     auto info = [&] {
@@ -348,9 +347,10 @@ optional<string> card(const Database& db, const Level& level, Id pid = 0) {
     for (;;) {
         auto [cmd, arg] = split(prompt(pid ? "@" + to_string(pid) : level.name));
         if (cmd.empty()) continue;
-        if (quit(cmd)) return nullopt;
-        if (cmd == "level" || cmd == "search") return arg;
-        if (cmd == "back" || cmd == "0") return string{};
+        if (quit(cmd)) return {Action::Exit, {}};
+        if (cmd == "update" && arg.empty()) return {Action::Update, {}};
+        if (cmd == "level" || cmd == "search") return {Action::Search, arg};
+        if (cmd == "back" || cmd == "0") return {};
         if (cmd == "info") info();
         else if (cmd == "hardest") hardest(db, level, pid);
         else if (cmd == "history") history(db, level, pid);
@@ -365,8 +365,14 @@ optional<string> card(const Database& db, const Level& level, Id pid = 0) {
         } else if (digits(cmd) || cmd == "profile" || cmd == "data") {
             const auto& number = digits(cmd) ? cmd : arg;
             auto n = digits(number) && number.size() <= 9 ? std::stoul(number) : 0UL;
+            if (rows.empty()) {
+                cout << "Enter a row number after running " << (pid ? "'list'" : "'victors'")
+                     << ". Try '1' or 'data 1'.\n";
+                continue;
+            }
             if (!n || n > rows.size()) {
-                cout << "Enter a row number from the last list.\n";
+                cout << "Enter a row number from 1 to " << rows.size() << ". Try '"
+                     << (digits(cmd) ? "" : cmd + " ") << start+1 << "'.\n";
                 continue;
             }
             if (cmd == "profile" && !pid) {
@@ -391,18 +397,19 @@ optional<string> card(const Database& db, const Level& level, Id pid = 0) {
 }
 } // namespace
 
-void browse(const fs::path& path) {
+Action browse(const fs::path& path) {
     Database db(path);
     cout << "Demonlist Tracker  ·  " << path.u8string() << '\n';
     stats(db);
     cout << HomeMenu << '\n';
-    optional<string> pending = string{};
-    while (pending) {
-        if (pending->empty()) {
+    Navigation pending;
+    while (pending.action == Action::Search) {
+        if (pending.query.empty()) {
             auto text = prompt("Search");
             auto [cmd, arg] = split(text);
             auto key = fold(text);
-            if (quit(key)) return;
+            if (quit(key)) return Action::Exit;
+            if (key == "update") return Action::Update;
             if (key.empty() || key == "help") cout << HomeMenu << '\n';
             else if (key == "stats") stats(db);
             else if (key == "archive") archive(db);
@@ -417,13 +424,13 @@ void browse(const fs::path& path) {
                     cout << "Found " << hits.size() << " players. Refine the name or enter @ID.\n";
                 }
             } else {
-                pending = cmd == "level" || cmd == "search" ? arg : text;
-                if (pending->empty()) cout << HomeMenu << '\n';
+                pending.query = cmd == "level" || cmd == "search" ? arg : text;
+                if (pending.query.empty()) cout << HomeMenu << '\n';
             }
             continue;
         }
-        auto hits = findLevels(db, *pending);
-        pending = string{};
+        auto hits = findLevels(db, pending.query);
+        pending.query.clear();
         if (hits.empty()) cout << NotFound;
         else if (hits.size() == 1) pending = card(db, hits.front());
         else {
@@ -431,5 +438,6 @@ void browse(const fs::path& path) {
             cout << "Found " << hits.size() << " levels. Refine the name or enter 'id <GD ID>'.\n";
         }
     }
+    return pending.action;
 }
 } // namespace tracker

@@ -122,6 +122,18 @@ class DatabaseTests(unittest.TestCase):
         self.assertIn("no completed levels currently ranked on Global", log)
         self.assertNotIn("easier", log)
 
+    def test_number_examples_and_back_to_main_search(self):
+        self.add(record(GLOBAL, 1, 1, A))
+        output = self.console("#1", "data 1", "victors", "profile 1", "data 1", "list",
+                              "1", "data 1", "back", "#3", "back", "stats")
+        self.assertNotIn("<row>", output)
+        self.assertIn("after running 'victors'", output)
+        self.assertIn("after running 'list'", output)
+        self.assertIn("for the level on line 1", output)
+        self.assertIn('"nickname": "global1"', output)
+        self.assertEqual(output.count("Search >"), 4)
+        self.assertIn("#3  Same  ·  GD ID 5678", output)
+
     def test_level_search_from_details_profile_and_home(self):
         self.add(record(GLOBAL, 1, 5, A, name="Zoink"))
         with self.db:
@@ -163,6 +175,20 @@ class DatabaseTests(unittest.TestCase):
         self.assertIn(B, output)
         self.assertEqual(self.value("SELECT count(*) FROM confirmations"), 4)
 
+    def test_show_all_sources_without_internal_record_headers(self):
+        self.add(record(GLOBAL, 1, 1, A, name="Cookie"),
+                 record(AREDL, 2, 2, A, name="notTheGolden"),
+                 record(PC, 3, 3, A, name="[BHO] Cookie"),
+                 record(GLOBAL, 4, 1, B, name="Cookie", percent=91))
+        output = self.console("#1", "victors", "data 1")
+        self.assertNotRegex(output, r"(?m)^\s*Record \d+")
+        self.assertEqual(output.count("Global  Cookie  100%  completion"), 2)
+        self.assertIn("Profile — https://example.org/global/1", output)
+        self.assertIn("Global  Cookie  91%  progress", output)
+        self.assertIn("AREDL  notTheGolden  100%  completion", output)
+        self.assertIn("Pointercrate  [BHO] Cookie  100%  completion", output)
+        self.assertEqual(output.count("Video — https://youtu.be/" + A), 6)
+
     def test_native_unicode_filters_paging_and_raw_data(self):
         self.add(record(GLOBAL, 1, 1, A, name="Гроза", country="PL"),
                  record(AREDL, 1, 11, A, name="Straße", country="PL"),
@@ -176,6 +202,7 @@ class DatabaseTests(unittest.TestCase):
         self.assertIn("Белая Ночь  ·  GD ID 1234  [Pointercrate #7]", output)
         self.assertEqual(output.count("Rows 1–15 of 19"), 2)
         self.assertIn("Rows 16–19 of 19", output)
+        self.assertIn("Type '16' for results and videos or 'data 16'", output)
         self.assertIn("Total victors — 19", output)
         self.assertIn("94%  @3  Almost", output)
         self.assertIn("Video — Unavailable", output)

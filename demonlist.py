@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import time
 from contextlib import closing
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -191,22 +192,47 @@ def player(user_id, name, country, percent, video):
     return result
 
 
+def global_points(total, minimum, percent):
+    """Global Demonlist scoring, https://demonlist.org/guidelines (Points for progresses)."""
+    if total is None or total == "":
+        return None
+    points = Decimal(str(total))
+    if percent != 100:
+        if minimum is None or percent is None or not 0 < minimum <= percent < 100:
+            return None
+        # The minimum earns 1/4 of the full score. At 99% it reaches 1/2.
+        quarter = points / 4
+        points = (quarter if percent == minimum else
+                  quarter + quarter * (percent - minimum) / (99 - minimum))
+    return str(points.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
 def format_level(level, records, countries):
+    minimum = level.get("list_percent")
+    total = level.get("points")
+    full_points = global_points(total, minimum, 100)
+    progress_points = global_points(total, minimum, minimum) if minimum != 100 else None
     verifier = level["verifier"]
     uid = verifier["user_id"]
     verification = player(uid, verifier["username"], countries[uid], 100,
                           level["verification_url"])
+    verification["points"] = full_points
     completions, partial = [], []
     for row in records:
         user = row["user"]
         entry = player(user["id"], user["username"], user["country"],
                        row["percent"], row.get("video_url"))
         entry["record_id"] = row["id"]
+        entry["points"] = (full_points if row["percent"] == 100 else
+                           global_points(total, minimum, row["percent"]))
         (completions if row["percent"] == 100 else partial).append(entry)
     return {
         "id": level["id"],
         "name": level["name"],
         "position": level["placement"],
+        "completion_points": full_points,
+        "list_percent": minimum,
+        "progress_points": progress_points,
         "level_url": f"{SITE}/classic/{level['placement']}",
         "verification_url": verification["video_url"],
         "verifier": verification,
@@ -236,9 +262,10 @@ def export(output, levels):
         rs = csv.writer(details, delimiter=";")
         base = ["Position", "Level", "Global Level ID", "Level URL", "Verification Video"]
         ls.writerow(base + ["Verifier", "Profile URL", "First Listed Completion Video",
-                            "Completions", "Partial Records"])
+                            "Completions", "Partial Records", "Completion Points",
+                            "List Percent (%)", "Progress Points"])
         rs.writerow(base + ["Type", "Nickname", "Profile URL", "Country", "Flag URL", "Progress (%)",
-                            "YouTube", "Video", "Player ID", "Record ID"])
+                            "YouTube", "Video", "Player ID", "Record ID", "Global Points"])
         data.write("[\n")
         for i, level in enumerate(levels):
             if i:
@@ -250,13 +277,14 @@ def export(output, levels):
             full_count += len(full)
             partial_count += len(partial)
             csv_row(ls, common + [verifier["nickname"], verifier["profile_url"],
-                                  level["first_listed_100_url"], len(full), len(partial)])
+                                  level["first_listed_100_url"], len(full), len(partial),
+                                  level["completion_points"], level["list_percent"], level["progress_points"]])
             for kind, rows in (("Verification", [verifier]), ("Completion", full),
                                ("Progress", partial)):
                 for row in rows:
                     csv_row(rs, common + [kind, row["nickname"], row["profile_url"],
                             row["country"], row["flag_url"], row["progress"], row["youtube_url"],
-                            row["video_url"], row["user_id"], row.get("record_id")])
+                            row["video_url"], row["user_id"], row.get("record_id"), row["points"]])
         data.write("\n]\n")
     for src, dest in zip(temp, files):
         src.replace(dest)

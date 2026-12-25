@@ -19,6 +19,20 @@ CREATE TABLE IF NOT EXISTS source_levels (
     PRIMARY KEY(source,remote_id)
 );
 CREATE INDEX IF NOT EXISTS source_gd ON source_levels(gd_id);
+
+-- Global publishes the full score and minimum percent in the level catalog.
+-- Keep scores separate from player history when a level changes rank.
+CREATE VIEW IF NOT EXISTS global_level_points AS
+WITH scores AS (
+    SELECT gd_id, CAST(json_extract(payload,'$.points') AS REAL) AS completion_points,
+           json_extract(payload,'$.list_percent') AS list_percent
+    FROM source_levels WHERE source='global'
+)
+SELECT gd_id, completion_points, list_percent,
+       CASE WHEN list_percent BETWEEN 1 AND 99
+            THEN round(completion_points / 4, 2) END AS progress_points
+FROM scores;
+
 CREATE TABLE IF NOT EXISTS global_history (
     date TEXT NOT NULL,
     global_id INTEGER NOT NULL,
@@ -78,6 +92,16 @@ CREATE TABLE IF NOT EXISTS confirmations (
 CREATE INDEX IF NOT EXISTS by_video ON confirmations(video_key,source) WHERE video_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS by_achievement ON confirmations(achievement_id);
 CREATE INDEX IF NOT EXISTS by_origin ON confirmations(origin_id,deleted);
+
+CREATE VIEW IF NOT EXISTS global_record_points AS
+SELECT c.id AS confirmation_id, c.gd_id, c.progress,
+       CASE WHEN c.progress=100 THEN g.completion_points
+            WHEN c.progress=g.list_percent THEN g.progress_points
+            WHEN g.list_percent BETWEEN 1 AND 98 AND c.progress>g.list_percent
+            THEN round(g.completion_points / 4 * (1.0 + (c.progress-g.list_percent) / (99.0-g.list_percent)), 2)
+       END AS points
+FROM confirmations c JOIN global_level_points g ON g.gd_id=c.gd_id
+WHERE c.source='global';
 
 -- Свидетельства совпадения сохраняются, даже если ссылки позже отредактированы.
 CREATE TABLE IF NOT EXISTS links (
