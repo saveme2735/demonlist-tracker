@@ -1,33 +1,13 @@
-"""Консоль объединённой базы. Соединение открывается только для чтения."""
+"""Browse the merged database in read-only mode."""
 import json
 import sqlite3
 from collections import Counter
 from contextlib import closing
 
 from adapters import LABEL, COUNTRIES
+from menus import HOME, LEVEL, PERSON, level_query
 
 PAGE = 15
-KIND = {"completion": "прохождение", "verification": "верификация", "progress": "прогресс"}
-HOME = """
-  Название, #позиция или id <GD ID>   поиск уровня
-  игрок <ник> или @ID                 карточка игрока
-  архив / конфликты                   история Global / спорные связи
-  статистика / помощь / выход"""
-LEVEL = """
-  викторы / прогресс        игроки с максимальным результатом 100% / ниже 100%
-  игрок <ник>               поиск викторов по нику на любом сайте
-  страна <код> / страны     выборка по стране / статистика
-  номер / профиль <номер>   подтверждения строки / все достижения игрока
-  данные <номер>            исходные поля подтверждений
-  далее / назад             листать список
-  история / инфо            позиции / карточка уровня
-  уровень / выход           новый поиск / завершение"""
-PERSON = """
-  список / пройдено / прогресс     все уровни / 100% / ниже 100%
-  номер / данные <номер>            подтверждения / исходные поля
-  связи / конфликты                  общие видео / спорные связи
-  история / инфо                     изменения / карточка
-  далее / назад / уровень / выход"""
 
 
 def norm(value):
@@ -36,14 +16,14 @@ def norm(value):
 
 def location(level):
     rank = level["position"]
-    prefix = f"#{rank}" if rank is not None else "Архив"
+    prefix = f"#{rank}" if rank is not None else "Archived"
     pc = level["pointer_position"]
     tag = f"  [Pointercrate #{pc}]" if pc else ""
     return f"{prefix}  {level['name']}  ·  GD ID {level['gd_id']}{tag}"
 
 
 def country(code):
-    return COUNTRIES.get(code, code) or "не указана"
+    return COUNTRIES.get(code, code) or "Unknown"
 
 
 def find_levels(db, query):
@@ -82,26 +62,73 @@ def profile(db, pid):
     return db.execute("SELECT * FROM players WHERE id=?", (pid,)).fetchone()
 
 
+def describe_hardest(db, pid):
+    level = db.execute("""
+        SELECT l.* FROM achievements a JOIN levels l ON l.gd_id=a.gd_id
+        WHERE a.player_id=? AND a.progress=100 AND l.position IS NOT NULL
+        ORDER BY l.position, l.gd_id LIMIT 1
+    """, (pid,)).fetchone()
+    if level is None:
+        print("Hardest level — no completed levels currently ranked on Global.")
+        return
+    print(f"Hardest level on Global — #{level['position']} {level['name']}  ·  GD ID {level['gd_id']}")
+    describe_level_hardest(db, level, in_profile=True)
+
+
+def describe_level_hardest(db, level, *, in_profile=False):
+    if level["position"] is None:
+        print("Hardest level comparison unavailable — this level has no current Global rank.")
+        return
+
+    # Scan ranked levels first so SQLite can read completions from the by_level index.
+    same, easier, harder, total = db.execute("""
+        WITH best AS (
+            SELECT a.player_id, min(l.position) AS best_rank, max(l.gd_id=:gd) AS has_level
+            FROM levels l CROSS JOIN achievements a ON a.gd_id=l.gd_id
+            WHERE l.position IS NOT NULL AND a.progress=100
+            GROUP BY a.player_id
+        )
+        SELECT count(*) FILTER (WHERE best_rank=:rank AND has_level),
+               count(*) FILTER (WHERE best_rank>:rank),
+               count(*) FILTER (WHERE best_rank<:rank),
+               count(*)
+        FROM best
+    """, {"gd": level["gd_id"], "rank": level["position"]}).fetchone()
+    if in_profile:
+        print(f"Other players with the same hardest level — {same - 1:,}")
+    else:
+        print(f"Players with this level as their hardest — {same:,}")
+    print(f"Players whose hardest level is easier — {easier:,}")
+    print(f"Players whose hardest level is harder — {harder:,}")
+    if same:
+        # Players tied on the same level share the first place in their group.
+        rank = harder + 1
+        percent = 100 * rank / total
+        top = f"{percent:.2f}%" if percent >= 0.01 else f"{percent:.2g}%"
+        print(f"Rank by hardest level — #{rank:,} of {total:,} players  ·  Top {top}")
+
+
 def describe_player(db, pid):
     row = profile(db, pid)
-    stats = db.execute("SELECT * FROM player_stats WHERE player_id=?", (pid,)).fetchone()
-    print(f"\n@{pid}  {row['nickname']}  ·  Страна — {country(row['country'])}"
-          f"  ·  Изначально — {country(row['initial_country'])}")
-    if stats:
-        print(f"Уникальных уровней на 100% — {stats['completed']}, верификаций — {stats['verified']}, "
-              f"с неполным прогрессом — {stats['levels'] - stats['completed']}.")
+    stats = db.execute("""SELECT count(*) AS levels, sum(progress=100) AS completed,
+                          sum(verified) AS verified FROM results WHERE player_id=?""", (pid,)).fetchone()
+    print(f"\n@{pid}  {row['nickname']}  ·  Country — {country(row['country'])}"
+          f"  ·  Initial country — {country(row['initial_country'])}")
+    if stats["levels"]:
+        print(f"Unique levels completed — {stats['completed']}, verifications — {stats['verified']}, "
+              f"levels in progress — {stats['levels'] - stats['completed']}.")
     profiles = json.loads(row["profiles"])
     n = db.execute("""SELECT count(*) FROM conflicts c JOIN players a ON a.id=c.left_id
                     JOIN players b ON b.id=c.right_id WHERE coalesce(a.redirect_to,a.id)=?
                     OR coalesce(b.redirect_to,b.id)=?""", (pid, pid)).fetchone()[0]
     if n:
-        print(f"Требуют проверки — {n}. Введите «конфликты» для просмотра.")
+        print(f"Matches to review — {n}. Type 'conflicts' to see them.")
     for p in profiles:
-        status = "  [Бан]" if p["banned"] else ""
+        status = "  [Banned]" if p["banned"] else ""
         print(f"  {LABEL[p['source']]}  {p['name']}  {p['country'] or '—'}  {p['profile']}{status}")
     possible = json.loads(row["possible_matches"])
     if possible:
-        print("Возможное совпадение —", ", ".join(f"@{n}" for n in possible))
+        print("Possible match —", ", ".join(f"@{n}" for n in possible))
 
 
 def describe_level(db, level):
@@ -109,14 +136,18 @@ def describe_level(db, level):
     print("\n" + location(level))
     if level["position"]:
         print(f"https://demonlist.org/classic/{level['position']}")
-    for r in db.execute("""SELECT nickname,video FROM confirmations
-                           WHERE gd_id=? AND source='global' AND kind='verification'""", (gd,)):
-        print(f"Верификатор Global — {r['nickname']}  ·  Видео — {r['video'] or 'Отсутствует'}")
+    # Use the level and achievement indexes to read only this level's confirmations.
+    counts = Counter()
+    for r in db.execute("""SELECT c.source,c.kind,c.nickname,c.video
+                           FROM achievements a JOIN confirmations c ON c.achievement_id=a.id
+                           WHERE a.gd_id=?""", (gd,)):
+        counts[r["source"]] += 1
+        if r["source"] == "global" and r["kind"] == "verification":
+            print(f"Global verifier — {r['nickname']}  ·  Video — {r['video'] or 'Unavailable'}")
     full, partial = db.execute("""SELECT sum(progress=100),sum(progress<100)
                                  FROM results WHERE gd_id=?""", (gd,)).fetchone()
-    print(f"Прошли с учётом верификаторов — {full or 0}. Частичный прогресс — {partial or 0}.")
-    counts = db.execute("SELECT source,count(*) FROM confirmations WHERE gd_id=? GROUP BY source", (gd,))
-    print("Подтверждения —", "  ·  ".join(f"{LABEL[s]} {n}" for s, n in counts))
+    print(f"Victors including verifiers — {full or 0}. Players with partial progress — {partial or 0}.")
+    print("Confirmations —", "  ·  ".join(f"{LABEL[s]} {n}" for s, n in sorted(counts.items())))
 
 
 def people(db, gd, partial=False, name="", region=""):
@@ -132,7 +163,7 @@ def people(db, gd, partial=False, name="", region=""):
 def player_levels(db, pid, cmd):
     sql = """SELECT r.*,l.name,l.position,l.pointer_position FROM results r
              JOIN levels l ON l.gd_id=r.gd_id WHERE player_id=?"""
-    sql += {"прогресс": " AND r.progress<100", "пройдено": " AND r.progress=100"}.get(cmd, "")
+    sql += {"progress": " AND r.progress<100", "completed": " AND r.progress=100"}.get(cmd, "")
     return list(db.execute(sql + " ORDER BY l.position IS NULL,l.position", (pid,)))
 
 
@@ -147,27 +178,27 @@ def details(db, pid, gd, raw=False):
     for c in records:
         if previous != c["achievement_id"]:
             previous = c["achievement_id"]
-            print(f"  Запись {previous}")
+            print(f"  Record {previous}")
         p = profiles[c["origin_id"]]
-        flags = ("  [Бан]" if p["banned"] else "") + ("  [Удалено]" if c["deleted"] else "")
-        print(f"    {LABEL[c['source']]}  {c['nickname']}  {c['progress']}%  {KIND[c['kind']]}{flags}")
-        print(f"    Профиль — {p['profile']}  ·  Страна — {country(p['country'])}")
-        print("    Видео —", c["video"] or "Отсутствует")
+        flags = ("  [Banned]" if p["banned"] else "") + ("  [Deleted]" if c["deleted"] else "")
+        print(f"    {LABEL[c['source']]}  {c['nickname']}  {c['progress']}%  {c['kind']}{flags}")
+        print(f"    Profile — {p['profile']}  ·  Country — {country(p['country'])}")
+        print("    Video —", c["video"] or "Unavailable")
         if c["achieved_at"]:
-            print("    Дата прохождения —", c["achieved_at"])
+            print("    Completion date —", c["achieved_at"])
         if raw:
             print(json.dumps(json.loads(c["raw"]), ensure_ascii=False, indent=2))
 
 
 def page(rows, offset, person):
     if not rows:
-        print("Нет подходящих записей.")
+        print("No matching records.")
         return
     for i, row in enumerate(rows[offset:offset + PAGE], offset + 1):
         subject = location(row) if person else f"@{row['player_id']}  {row['nickname']}  ·  {country(row['country'])}"
-        verified = "  [Верификация]" if row["verified"] else ""
+        verified = "  [Verification]" if row["verified"] else ""
         print(f"{i:>4}.  {row['progress']:>3}%  {subject}{verified}")
-    print(f"Строки {offset+1}–{min(offset+PAGE,len(rows))} из {len(rows)}. Номер строки — подтверждения и ссылки.")
+    print(f"Rows {offset+1}–{min(offset+PAGE,len(rows))} of {len(rows)}. Enter a row number for confirmations and links.")
 
 
 def history(db, level, pid):
@@ -216,13 +247,14 @@ def conflicts(db, pid=None):
         for owner, origin in ((a, left), (b, right)):
             p = next(r for r in json.loads(profile(db, owner)["profiles"]) if r["origin"] == origin)
             labels.append(f"@{owner} {LABEL[p['source']]} {p['name']}")
-        print(" ↔ ".join(labels), f"  ·  общих видео {n}  ·  {example}")
-    print(f"Спорных связей — {found}. Профили оставлены раздельно.")
+        print(" ↔ ".join(labels), f"  ·  shared videos {n}  ·  {example}")
+    print(f"Conflicting matches — {found}. The profiles remain separate.")
     if not pid and found > 25:
-        print("Показаны первые 25. В карточке @ID доступны все конфликты игрока.")
+        print("Showing the first 25. Open a player with @ID to see all their conflicts.")
 
 
 def commands(db, level=None, pid=None):
+    """Return the next query, an empty string for the main menu, or None to exit."""
     def info():
         if pid:
             describe_player(db, pid)
@@ -238,49 +270,56 @@ def commands(db, level=None, pid=None):
         if not parts:
             continue
         cmd, arg = parts[0].casefold(), parts[1] if len(parts) > 1 else ""
-        if cmd in ("выход", "exit", "q"):
-            return False
-        if cmd in ("уровень", "поиск", "0", "back"):
-            return True
-        if cmd == "инфо":
+        if cmd in ("exit", "quit", "q"):
+            return None
+        if cmd in ("level", "search"):
+            return arg
+        if cmd in ("0", "back"):
+            return ""
+        if cmd == "info":
             info()
-        elif cmd == "история":
+        elif cmd == "hardest":
+            if pid:
+                describe_hardest(db, pid)
+            else:
+                describe_level_hardest(db, level)
+        elif cmd == "history":
             history(db, level, pid)
-        elif cmd == "связи" and pid:
+        elif cmd == "links" and pid:
             links(db, pid)
-        elif cmd == "конфликты" and pid:
+        elif cmd == "conflicts" and pid:
             conflicts(db, pid)
-        elif cmd == "страны" and not pid:
+        elif cmd == "countries" and not pid:
             counts = Counter(country(r["country"]) for r in people(db, level["gd_id"]))
-            print("Всего прошли —", sum(counts.values()))
+            print("Total victors —", sum(counts.values()))
             for label, n in counts.most_common():
                 print(f"{label:<26} {n:>6}")
-        elif cmd in ("далее", "назад"):
-            new = offset + (PAGE if cmd == "далее" else -PAGE)
+        elif cmd in ("next", "prev", "previous"):
+            new = offset + (PAGE if cmd == "next" else -PAGE)
             if 0 <= new < len(rows):
                 offset = new
                 page(rows, offset, pid)
             else:
-                print("Такой страницы нет.")
-        elif cmd.isdecimal() or cmd in ("профиль", "данные"):
+                print("Page unavailable.")
+        elif cmd.isdecimal() or cmd in ("profile", "data"):
             number = cmd if cmd.isdecimal() else arg
             if not number.isdecimal() or len(number)>9 or not 1 <= int(number) <= len(rows):
-                print("Выберите номер из последнего списка.")
+                print("Enter a row number from the last list.")
                 continue
             item = rows[int(number) - 1]
-            if cmd == "профиль" and not pid:
+            if cmd == "profile" and not pid:
                 return commands(db, pid=item["player_id"])
-            details(db, item["player_id"], item["gd_id"], cmd == "данные")
-        elif (pid and cmd in ("список", "пройдено", "прогресс")) or (
-                not pid and cmd in ("викторы", "список", "прогресс", "игрок", "страна")):
-            if cmd in ("игрок", "страна") and not arg:
-                print("Укажите ник или страну.")
+            details(db, item["player_id"], item["gd_id"], cmd == "data")
+        elif (pid and cmd in ("list", "completed", "progress")) or (
+                not pid and cmd in ("victors", "list", "progress", "player", "country")):
+            if cmd in ("player", "country") and not arg:
+                print("Enter a player name or country after the command.")
                 continue
             if pid:
                 rows = player_levels(db, pid, cmd)
             else:
-                rows = people(db, level["gd_id"], cmd == "прогресс",
-                              arg if cmd == "игрок" else "", arg if cmd == "страна" else "")
+                rows = people(db, level["gd_id"], cmd == "progress",
+                              arg if cmd == "player" else "", arg if cmd == "country" else "")
             offset = 0
             page(rows, offset, pid)
             if len(rows) == 1:
@@ -294,9 +333,22 @@ def archive(db):
     for row in db.execute("""SELECT h.global_id,h.name,max(h.date),l.gd_id FROM global_history h
             LEFT JOIN levels l ON l.global_id=h.global_id WHERE l.position IS NULL
             GROUP BY h.global_id ORDER BY h.name"""):
-        print(f"{row[1]} · Global ID {row[0]} · GD ID {row[3] or 'неизвестен'} · {row[2][:10]}")
+        print(f"{row[1]} · Global ID {row[0]} · GD ID {row[3] or 'unknown'} · {row[2][:10]}")
     for row in db.execute("SELECT * FROM levels WHERE position IS NULL AND global_id NOT IN (SELECT global_id FROM global_history)"):
         print(location(row))
+
+
+def open_level(db, query):
+    hits = find_levels(db, query)
+    if len(hits) == 1:
+        return commands(db, level=hits[0])
+    if not hits:
+        print("Level not found. Try part of the name.")
+    else:
+        for item in hits[:30]:
+            print(location(item))
+        print(f"Found {len(hits)} levels. Refine the name or enter 'id <GD ID>'.")
+    return ""
 
 
 def run(path):
@@ -306,39 +358,35 @@ def run(path):
         print("Demonlist Tracker  · ", path)
         report(db)
         print(HOME)
-        while True:
-            text = input("\nПоиск > ").strip()
+        pending = ""
+        while pending is not None:
+            if pending:
+                pending = open_level(db, pending)
+                continue
+            text = input("\nSearch > ").strip()
             cmd = text.casefold()
-            if cmd in ("выход", "exit"):
+            if cmd in ("exit", "quit", "q"):
                 return
-            if cmd in ("помощь", "help", ""):
+            if cmd in ("help", ""):
                 print(HOME)
-            elif cmd == "статистика":
+            elif cmd == "stats":
                 report(db)
-            elif cmd == "архив":
+            elif cmd == "archive":
                 archive(db)
-            elif cmd == "конфликты":
+            elif cmd == "conflicts":
                 conflicts(db)
-            elif cmd.startswith(("игрок ", "@")):
+            elif cmd.startswith(("player ", "@")):
                 hits = find_people(db, text if cmd.startswith("@") else text.split(maxsplit=1)[1])
                 if not hits:
-                    print("Игрок не найден.")
+                    print("Player not found.")
                 elif len(hits) == 1:
-                    if not commands(db, pid=hits[0]):
-                        return
+                    pending = commands(db, pid=hits[0])
                 else:
                     for pid in hits[:30]:
                         p = profile(db, pid)
                         print(f"@{pid}  {p['nickname']}  ·  {country(p['country'])}")
-                    print(f"Найдено {len(hits)}. Уточните ник или введите @ID.")
+                    print(f"Found {len(hits)} players. Refine the name or enter @ID.")
             else:
-                hits = find_levels(db, text)
-                if not hits:
-                    print("Уровень не найден. Попробуйте часть названия.")
-                elif len(hits) == 1:
-                    if not commands(db, level=hits[0]):
-                        return
-                else:
-                    for item in hits[:30]:
-                        print(location(item))
-                    print(f"Найдено {len(hits)}. Уточните название или введите id и номер уровня.")
+                pending = level_query(text)
+                if not pending:
+                    print(HOME)

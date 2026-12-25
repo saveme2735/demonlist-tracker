@@ -1,4 +1,4 @@
-"""Выгрузка Global Demonlist (Classic) через https://demonlist.org/api-docs."""
+"""Download the Global Demonlist Classic ranking using https://demonlist.org/api-docs."""
 
 import argparse
 import csv
@@ -88,8 +88,8 @@ class API:
             except (OSError, http.client.HTTPException, json.JSONDecodeError) as error:
                 self.close()
                 if attempt == 5:
-                    raise RuntimeError(f"Не удалось получить {url} — {error}") from error
-                print(f"{error}. Повтор через {delay} с.", file=sys.stderr)
+                    raise RuntimeError(f"Could not fetch {url} — {error}") from error
+                print(f"{error}. Retrying in {delay} seconds.", file=sys.stderr)
                 time.sleep(delay)
 
 
@@ -102,11 +102,11 @@ def get_levels(api):
             break
         for level in page:
             if level["id"] in ids:
-                raise RuntimeError("Рейтинг изменился при загрузке. Перезапустите скрипт.")
+                raise RuntimeError("The ranking changed during the download. Restart the script.")
             ids.add(level["id"])
             levels.append(level)
     if not levels:
-        raise RuntimeError("API вернул пустой рейтинг.")
+        raise RuntimeError("The API returned an empty ranking.")
     return sorted(levels, key=lambda level: level["placement"])
 
 
@@ -129,7 +129,7 @@ def get_records(api, level_id):
         if (len(records) == total == len({r["id"] for r in records})
                 and sum(r["percent"] == 100 for r in records) == completed):
             return records
-    raise RuntimeError(f"Количество записей для уровня ID {level_id} не совпало с API.")
+    raise RuntimeError(f"Record count for level ID {level_id} does not match the API.")
 
 
 def video_links(value):
@@ -234,11 +234,11 @@ def export(output, levels):
             temp[2].open("w", encoding="utf-8-sig", newline="") as details:
         ls = csv.writer(summary, delimiter=";")
         rs = csv.writer(details, delimiter=";")
-        base = ["Позиция", "Уровень", "ID уровня", "Страница уровня", "Видео верификации"]
-        ls.writerow(base + ["Верификатор", "Профиль", "Видео первого 100% в списке",
-                            "Прохождений 100%", "Неполных записей"])
-        rs.writerow(base + ["Тип", "Ник", "Профиль", "Страна", "Флаг", "Прогресс (%)",
-                            "YouTube", "Видео", "ID игрока", "ID записи"])
+        base = ["Position", "Level", "Global Level ID", "Level URL", "Verification Video"]
+        ls.writerow(base + ["Verifier", "Profile URL", "First Listed Completion Video",
+                            "Completions", "Partial Records"])
+        rs.writerow(base + ["Type", "Nickname", "Profile URL", "Country", "Flag URL", "Progress (%)",
+                            "YouTube", "Video", "Player ID", "Record ID"])
         data.write("[\n")
         for i, level in enumerate(levels):
             if i:
@@ -251,8 +251,8 @@ def export(output, levels):
             partial_count += len(partial)
             csv_row(ls, common + [verifier["nickname"], verifier["profile_url"],
                                   level["first_listed_100_url"], len(full), len(partial)])
-            for kind, rows in (("Верификация", [verifier]), ("Прохождение", full),
-                               ("Прогресс", partial)):
+            for kind, rows in (("Verification", [verifier]), ("Completion", full),
+                               ("Progress", partial)):
                 for row in rows:
                     csv_row(rs, common + [kind, row["nickname"], row["profile_url"],
                             row["country"], row["flag_url"], row["progress"], row["youtube_url"],
@@ -260,7 +260,7 @@ def export(output, levels):
         data.write("\n]\n")
     for src, dest in zip(temp, files):
         src.replace(dest)
-    print(f"Прохождений на 100% — {full_count}, неполных записей — {partial_count}.")
+    print(f"Completions — {full_count}, partial records — {partial_count}.")
 
 
 def download(api, db, levels, output):
@@ -279,7 +279,7 @@ def download(api, db, levels, output):
             rows = get_records(api, lid)
             with db:
                 db.execute("INSERT INTO records VALUES (?, ?)", (lid, json.dumps(rows, ensure_ascii=False)))
-            print(f"[{i}/{len(levels)}] #{level['placement']} {level['name']} — {len(rows)} зап.",
+            print(f"[{i}/{len(levels)}] #{level['placement']} {level['name']}  ·  Records — {len(rows)}",
                   flush=True)
         for row in rows:
             user = row["user"]
@@ -288,41 +288,41 @@ def download(api, db, levels, output):
     # Список уровней не содержит стран верификаторов. Запрашиваем только недостающие.
     missing = sorted({level["verifier"]["user_id"] for level in levels} - countries.keys())
     if missing:
-        print(f"Уточняю страны верификаторов по профилям — {len(missing)}.", flush=True)
+        print(f"Verifier profiles to check for country flags — {len(missing)}", flush=True)
     for i, uid in enumerate(missing, 1):
         countries[uid] = api.get("/user/get", id=uid)["country"]
         with db:
             db.execute("INSERT INTO profiles VALUES (?, ?)", (uid, countries[uid]))
         if i % 25 == 0:
-            print(f"Профили — {i}/{len(missing)}", flush=True)
+            print(f"Profiles — {i}/{len(missing)}", flush=True)
     export(output, (format_level(level, cached(level["id"]), countries) for level in levels))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--limit", type=int, help="Скачать первые N уровней")
-    selection.add_argument("--positions", type=int, nargs="+", help="Выбрать позиции, например 1 8 173")
-    parser.add_argument("--out", type=Path, help="Папка результата")
-    parser.add_argument("--fresh", action="store_true", help="Начать заново, без сохранённого прогресса")
+    selection.add_argument("--limit", type=int, help="Download the first N levels")
+    selection.add_argument("--positions", type=int, nargs="+", help="Select ranks, e.g. 1 8 173")
+    parser.add_argument("--out", type=Path, help="Output folder")
+    parser.add_argument("--fresh", action="store_true", help="Start over without resuming a previous download")
     args = parser.parse_args(argv)
     if args.limit is not None and args.limit < 1:
-        parser.error("--limit должен быть положительным")
+        parser.error("--limit must be positive")
     subset = args.limit is not None or args.positions is not None
     output = args.out or (DATA_DIR.with_name("sample") if subset else DATA_DIR)
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     cache = output / CACHE_FILE
     with closing(API()) as api:
-        print("Получаю рейтинг Global Demonlist…", flush=True)
+        print("Fetching the Global Demonlist ranking…", flush=True)
         levels = get_levels(api)[:args.limit]
         if args.positions:
             selected = set(args.positions)
             levels = [level for level in levels if level["placement"] in selected]
             absent = selected - {level["placement"] for level in levels}
             if absent:
-                parser.error(f"В рейтинге нет позиций {sorted(absent)}")
-        print(f"Уровней для загрузки — {len(levels)}. Папка — {output}", flush=True)
+                parser.error(f"Ranks missing from the list — {sorted(absent)}")
+        print(f"Levels to download — {len(levels)}. Output folder — {output}", flush=True)
         # Пока выгрузка не завершена, консоль связывает ID из SQLite с именами уровней.
         if output == DATA_DIR and not subset:
             catalog = output / CATALOG_FILE
@@ -332,11 +332,11 @@ def main(argv=None):
         if cache.exists() and args.fresh:
             cache.unlink()
         if cache.exists():
-            print("Продолжаю с последнего сохранённого уровня.", flush=True)
+            print("Resuming from the last saved level.", flush=True)
         with closing(sqlite3.connect(cache)) as db:
             download(api, db, levels, output)
     cache.unlink()
-    print(f"Готово. Файлы levels.json, levels.csv и records.csv сохранены в {output}")
+    print(f"Saved levels.json, levels.csv and records.csv in {output}")
 
 
 if __name__ == "__main__":
@@ -346,6 +346,6 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        sys.exit("\nОстановлено. Для продолжения запустите ту же команду.")
+        sys.exit("\nStopped. Run the same command to resume.")
     except (RuntimeError, OSError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
-        sys.exit(f"Ошибка — {exc}\nДля продолжения запустите ту же команду.")
+        sys.exit(f"Error — {exc}\nRun the same command to resume.")

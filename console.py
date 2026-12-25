@@ -1,4 +1,4 @@
-"""Поиск уровней и викторов в локальной выгрузке Global Demonlist."""
+"""Search levels and players in a local SQLite database or Global Demonlist JSON export."""
 
 import argparse
 import json
@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import demonlist as dl
+from menus import HELP, level_query
 
 DEFAULT_FILE = dl.DATA_DIR / dl.LEVELS_FILE
 
@@ -25,12 +26,12 @@ def load_levels(path):
     with path.open(encoding="utf-8-sig") as file:
         levels = json.load(file)
     if not isinstance(levels, list):
-        raise ValueError("Ожидался массив уровней из levels.json.")
+        raise ValueError("Expected an array of levels in levels.json.")
     required = {"id", "name", "position", "level_url", "verification_url",
                 "verifier", "completions", "partial_progress"}
     for i, level in enumerate(levels, 1):
         if not isinstance(level, dict) or not required.issubset(level):
-            raise ValueError(f"Уровень №{i} не соответствует формату выгрузки.")
+            raise ValueError(f"Level {i} does not match the expected export format.")
     return sorted(levels, key=lambda item: item["position"])
 
 
@@ -42,15 +43,15 @@ def open_progress(path):
 def load_source(path):
     if path.is_file():
         levels = load_levels(path)
-        print(f"Global Demonlist   ·   Уровней в файле — {len(levels)}\n{path}")
+        print(f"Global Demonlist   ·   Levels in file — {len(levels)}\n{path}")
         return levels, None
     if path != DEFAULT_FILE:
-        sys.exit(f"Файл не найден — {path}")
+        sys.exit(f"File not found — {path}")
 
     catalog = path.parent / dl.CATALOG_FILE
     cache = path.parent / dl.CACHE_FILE
     if not (catalog.is_file() and cache.is_file()):
-        sys.exit(f"Выгрузка ещё не готова — {path}\nЗапустите download.cmd для загрузки.")
+        sys.exit(f"Export not ready — {path}\nRun download.cmd to download the data.")
     with catalog.open(encoding="utf-8-sig") as file:
         levels = json.load(file)
     with open_progress(cache) as db:
@@ -58,8 +59,8 @@ def load_source(path):
     for item in levels:
         item["position"] = item["placement"]
     count = sum(item["id"] in ready for item in levels)
-    print(f"Global Demonlist   ·   Выгрузка не завершена. Записи доступны для {count} из {len(levels)} уровней.")
-    print("Для продолжения загрузки запустите download.cmd. Новые записи доступны при следующем поиске.")
+    print(f"Global Demonlist   ·   Download incomplete. Records are available for {count} of {len(levels)} levels.")
+    print("Run download.cmd to resume. Your next search will include newly downloaded records.")
     return levels, cache
 
 
@@ -89,44 +90,34 @@ def describe(level):
     verifier = level["verifier"]
     print(f"\n#{level['position']}  {level['name']}   ·   ID {level['id']}")
     print(level["level_url"])
-    print(f"Верификатор — {verifier['nickname']}   {verifier['profile_url']}")
-    print("Видео верификации —", level["verification_url"] or "нет ссылки")
+    print(f"Verifier — {verifier['nickname']}   {verifier['profile_url']}")
+    print("Verification video —", level["verification_url"] or "Unavailable")
     full = level["completions"]
-    print(f"Викторов — {len(full)}   ·   Неполных записей — {len(level['partial_progress'])}")
+    print(f"Victors — {len(full)}   ·   Partial records — {len(level['partial_progress'])}")
     if full:
-        print("Первый в списке викторов —", full[0]["nickname"], full[0]["video_url"] or "нет ссылки")
+        print("First listed victor —", full[0]["nickname"], full[0]["video_url"] or "Unavailable")
 
 
-HELP = """Команды
-  викторы          все прохождения на 100%
-  игрок <ник>      поиск среди викторов по части ника
-  страны           число викторов по странам
-  страна <страна>  фильтр, например «страна Russia» или «страна US»
-  прогресс         записи ниже 100%
-  далее / назад    страницы результатов
-  номер строки     профиль и видео игрока, например 3
-  инфо / помощь    карточка уровня или список команд
-  уровень / выход  новый поиск или завершение"""
 PAGE = 15
 
 
 def show(rows, offset):
     if not rows:
-        print("Нет подходящих записей.")
+        print("No matching records.")
         return
     end = min(offset + PAGE, len(rows))
     for i, row in enumerate(rows[offset:end], offset + 1):
-        print(f"{i:>5}  {row['nickname']:<24} {row['progress']:>3}%   {row['country'] or 'не указана'}")
-    print(f"Строки {offset+1}–{end} из {len(rows)}. Введите номер для просмотра профиля и видео.")
+        print(f"{i:>5}  {row['nickname']:<24} {row['progress']:>3}%   {row['country'] or 'Unknown'}")
+    print(f"Rows {offset+1}–{end} of {len(rows)}. Enter a row number for the profile and video.")
     if end < len(rows):
-        print("Следующая страница — «далее».")
+        print("Type 'next' for the next page.")
 
 
 def details(row):
-    print(f"{row['nickname']}   ·   {row['progress']}%   ·   {row['country'] or 'страна не указана'}")
-    print("Профиль —", row["profile_url"])
-    print("Флаг —", row["flag_url"] or "нет")
-    print("Видео —", row.get("youtube_url") or row.get("video_url") or "нет ссылки")
+    print(f"{row['nickname']}   ·   {row['progress']}%   ·   {row['country'] or 'Country unknown'}")
+    print("Profile —", row["profile_url"])
+    print("Flag —", row["flag_url"] or "Unavailable")
+    print("Video —", row.get("youtube_url") or row.get("video_url") or "Unavailable")
 
 
 def commands(level):
@@ -139,38 +130,40 @@ def commands(level):
             continue
         cmd = line[0].casefold()
         arg = line[1] if len(line) == 2 else ""
-        if cmd in ("выход", "exit", "q"):
-            return False
-        if cmd in ("уровень", "поиск", "back", "0"):
-            return True
-        if cmd == "инфо":
+        if cmd in ("exit", "quit", "q"):
+            return None
+        if cmd in ("level", "search"):
+            return arg
+        if cmd in ("back", "0"):
+            return ""
+        if cmd == "info":
             describe(level)
-        elif cmd in ("викторы", "список", "прогресс", "игрок", "страна"):
-            if cmd in ("игрок", "страна") and not arg:
-                print("Укажите ник или страну после команды.")
+        elif cmd in ("victors", "list", "progress", "player", "country"):
+            if cmd in ("player", "country") and not arg:
+                print("Enter a player name or country after the command.")
                 continue
-            rows = level["partial_progress"] if cmd == "прогресс" else level["completions"]
-            if cmd == "игрок":
+            rows = level["partial_progress"] if cmd == "progress" else level["completions"]
+            if cmd == "player":
                 rows = [p for p in rows if arg.casefold() in p["nickname"].casefold()]
-            elif cmd == "страна":
+            elif cmd == "country":
                 rows = [p for p in rows if normalize(arg) in
-                        (normalize(p["country"] or "не указана"), normalize(country_code(p)))]
+                        (normalize(p["country"] or "Unknown"), normalize(country_code(p)))]
             offset = 0
             show(rows, offset)
             if len(rows) == 1:
                 details(rows[0])
-        elif cmd == "страны":
-            counts = Counter(p["country"] or "не указана" for p in level["completions"])
-            print("Статистика по всем викторам —", sum(counts.values()))
+        elif cmd == "countries":
+            counts = Counter(p["country"] or "Unknown" for p in level["completions"])
+            print("Total victors —", sum(counts.values()))
             for country, n in counts.most_common():
                 print(f"{country:<28} {n:>5}")
-        elif cmd in ("далее", "назад"):
-            new = offset + (PAGE if cmd == "далее" else -PAGE)
+        elif cmd in ("next", "prev", "previous"):
+            new = offset + (PAGE if cmd == "next" else -PAGE)
             if 0 <= new < len(rows):
                 offset = new
                 show(rows, offset)
             else:
-                print("Такой страницы нет.")
+                print("Page unavailable.")
         elif cmd.isdecimal() and len(cmd) < 10 and 1 <= int(cmd) <= len(rows):
             details(rows[int(cmd) - 1])
         else:
@@ -180,7 +173,7 @@ def commands(level):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", nargs="?", type=Path,
-                        help="Путь к demonlist.sqlite3 или levels.json")
+                        help="Path to demonlist.sqlite3 or levels.json")
     selected = parser.parse_args().file
     from sources import DB_NAME
     database = DEFAULT_FILE.parent / DB_NAME
@@ -191,13 +184,17 @@ def main():
     version = path.stat().st_mtime_ns if path.is_file() else None
     levels, cache = load_source(path)
     if not levels:
-        sys.exit("Файл не содержит уровней.")
-    while True:
-        query = input("\nНазвание уровня или #позиция («выход» для завершения) > ").strip()
-        if query.casefold() in ("выход", "exit"):
-            return
+        sys.exit("The file contains no levels.")
+    pending = ""
+    while pending is not None:
+        query, pending = pending, ""
         if not query:
-            continue
+            text = input("\nLevel name or #rank ('exit' to quit) > ").strip()
+            if text.casefold() in ("exit", "quit", "q"):
+                return
+            query = level_query(text)
+            if not query:
+                continue
         # download.cmd заменяет JSON целиком после каждой успешной выгрузки.
         current = path.stat().st_mtime_ns if path.is_file() else None
         if current != version:
@@ -205,23 +202,22 @@ def main():
             version = current
         hits = search(levels, query)
         if not hits:
-            print("Уровень не найден. Попробуйте часть названия.")
+            print("Level not found. Try part of the name.")
             continue
         if len(hits) > 1:
             for item in hits[:20]:
                 print(f"#{item['position']}  {item['name']}")
             if len(hits) > 20:
-                print(f"Показаны первые 20 из {len(hits)}.")
-            print("Уточните название или введите позицию со знаком #.")
+                print(f"Showing the first 20 of {len(hits)}.")
+            print("Refine the name or enter a rank prefixed with #.")
             continue
         level = hits[0]
         if cache is not None:
             level = read_progress_level(cache, level)
             if level is None:
-                print(f"#{hits[0]['position']} {hits[0]['name']} — записи ещё не скачаны.")
+                print(f"#{hits[0]['position']} {hits[0]['name']} — Records have not been downloaded yet.")
                 continue
-        if not commands(level):
-            return
+        pending = commands(level)
 
 
 if __name__ == "__main__":
@@ -230,4 +226,4 @@ if __name__ == "__main__":
     except (KeyboardInterrupt, EOFError):
         print()
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
-        sys.exit(f"Ошибка чтения базы — {error}")
+        sys.exit(f"Could not read the database — {error}")

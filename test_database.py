@@ -3,9 +3,9 @@ import io
 import sqlite3
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import browse
 import sources
@@ -46,6 +46,103 @@ class DatabaseTests(unittest.TestCase):
 
     def value(self, sql):
         return self.db.execute(sql).fetchone()[0]
+
+    def test_opening_player_and_showing_info_skip_hardest(self):
+        self.add(record(GLOBAL, 1, 1, A))
+        with patch.object(browse, "describe_hardest") as compare, redirect_stdout(io.StringIO()):
+            with patch("builtins.input", side_effect=["info", "exit"]):
+                browse.commands(self.db, pid=1)
+            compare.assert_not_called()
+
+    def test_hardest_compares_other_players_once_by_global_rank(self):
+        with self.db:
+            store = Importer(self.db)
+            store.level(9012, 3, "Harder", 2)
+            store.level(3456, 4, "Easier", 10)
+        self.add(record(GLOBAL, 1, 1, A, gd=5678),
+                 record(GLOBAL, 2, 1, None, percent=99),
+                 record(GLOBAL, 3, 2, B, gd=5678, verification=True),
+                 record(PC, 4, 12, B, gd=5678),
+                 record(GLOBAL, 5, 2, C, gd=5678),
+                 record(GLOBAL, 6, 3, None, gd=3456),
+                 record(GLOBAL, 7, 4, None, gd=3456, verification=True),
+                 record(GLOBAL, 8, 5, None, gd=5678),
+                 record(GLOBAL, 9, 5, None, gd=9012),
+                 record(GLOBAL, 10, 6, None, gd=3456, percent=95),
+                 record(GLOBAL, 11, 7, None, gd=1234))
+        with self.db:
+            self.db.execute("UPDATE levels SET position=NULL WHERE gd_id=1234")
+        with redirect_stdout(io.StringIO()) as log, patch("builtins.input", side_effect=["hardest", "exit"]):
+            browse.commands(self.db, pid=1)
+        output = log.getvalue()
+        self.assertEqual(output.count("Hardest level on Global — #3 Same  ·  GD ID 5678"), 1)
+        self.assertEqual(output.count("Other players with the same hardest level — 1"), 1)
+        self.assertEqual(output.count("Players whose hardest level is easier — 2"), 1)
+        self.assertEqual(output.count("Players whose hardest level is harder — 1"), 1)
+        self.assertEqual(output.count("Rank by hardest level — #2 of 5 players  ·  Top 40.00%"), 1)
+        level = browse.find_levels(self.db, "id 5678")[0]
+        with patch.object(browse, "describe_level_hardest") as compare, redirect_stdout(io.StringIO()) as log:
+            with patch("builtins.input", side_effect=["info", "exit"]):
+                browse.commands(self.db, level=level)
+            compare.assert_not_called()
+        self.assertIn("Confirmations — Global 4  ·  Pointercrate 1", log.getvalue())
+        with redirect_stdout(io.StringIO()) as log, patch("builtins.input", side_effect=["hardest", "exit"]):
+            browse.commands(self.db, level=level)
+        output = log.getvalue()
+        self.assertEqual(output.count("Players with this level as their hardest — 2"), 1)
+        self.assertEqual(output.count("Players whose hardest level is easier — 2"), 1)
+        self.assertEqual(output.count("Players whose hardest level is harder — 1"), 1)
+        self.assertEqual(output.count("Rank by hardest level — #2 of 5 players  ·  Top 40.00%"), 1)
+        with self.db:
+            self.db.execute("UPDATE levels SET position=4 WHERE gd_id=9012")
+        with redirect_stdout(io.StringIO()) as updated:
+            browse.describe_hardest(self.db, 1)
+        self.assertIn("Other players with the same hardest level — 2", updated.getvalue())
+        self.assertIn("#1 of 5 players  ·  Top 20.00%", updated.getvalue())
+
+    def test_level_without_hardest_has_no_player_rank(self):
+        self.add(record(GLOBAL, 1, 1, A), record(GLOBAL, 2, 1, B, gd=5678))
+        with redirect_stdout(io.StringIO()) as log:
+            browse.describe_level_hardest(self.db, browse.find_levels(self.db, "#3")[0])
+        self.assertIn("Players with this level as their hardest — 0", log.getvalue())
+        self.assertIn("Players whose hardest level is harder — 1", log.getvalue())
+        self.assertNotIn("Top ", log.getvalue())
+        with self.db:
+            self.db.execute("UPDATE levels SET position=NULL")
+        with redirect_stdout(io.StringIO()) as log:
+            browse.describe_level_hardest(self.db, browse.find_levels(self.db, "id 1234")[0])
+        self.assertIn("no current Global rank", log.getvalue())
+
+    def test_hardest_requires_ranked_completion(self):
+        self.add(record(GLOBAL, 1, 1, None, percent=98),
+                 record(GLOBAL, 2, 1, A, gd=5678))
+        with self.db:
+            self.db.execute("UPDATE levels SET position=NULL WHERE gd_id=5678")
+        with redirect_stdout(io.StringIO()) as log:
+            browse.describe_hardest(self.db, 1)
+        self.assertIn("no completed levels currently ranked on Global", log.getvalue())
+        self.assertNotIn("easier", log.getvalue())
+
+    def test_level_search_from_details_profile_and_home(self):
+        self.add(record(GLOBAL, 1, 5, A, name="Zoink"))
+        with self.db:
+            self.db.execute("UPDATE levels SET name='The Golden' WHERE gd_id=1234")
+            self.db.execute("UPDATE levels SET name='Cognition' WHERE gd_id=5678")
+            Importer(self.db).level(9012, 3, "Acu", 4)
+        inputs = ["The Golden", "player Zoink", "1", "level cognition",
+                  "level", "LEVEL   acu", "level #1", "victors",
+                  "profile 1", "level id 5678", "level The Golden", "exit"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test.sqlite3"
+            with closing(sqlite3.connect(path)) as db:
+                self.db.backup(db)
+            with patch("builtins.input", side_effect=inputs) as ask, redirect_stdout(io.StringIO()) as log:
+                browse.run(path)
+        prompts = [call.args[0].strip() for call in ask.call_args_list]
+        self.assertEqual(prompts, ["Search >", "The Golden >", "The Golden >", "The Golden >",
+                                   "Cognition >", "Search >", "Acu >", "The Golden >",
+                                   "The Golden >", "@1 >", "Cognition >", "The Golden >"])
+        self.assertNotIn("Level not found", log.getvalue())
 
     def test_evidence_redirects_and_undo(self):
         self.add(record(GLOBAL, 1, 88, A), record(AREDL, 10, 6, A),

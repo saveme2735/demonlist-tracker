@@ -16,5 +16,8 @@ if not defined PYEXE set "PYEXE=python.exe"
 "%PYEXE%" "%~dp0demonlist.py" %*
 :finish
 set "RESULT=%ERRORLEVEL%"
-if "%~1"=="" pause
+if "%~1"=="" (
+    echo Press any key to close...
+    pause >nul
+)
 exit /b %RESULT%

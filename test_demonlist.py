@@ -28,6 +28,19 @@ def page(rows, total, completed):
 
 
 class ExportTests(unittest.TestCase):
+    def test_json_level_command_from_home_and_details(self):
+        levels = [dl.format_level(dict(level(i, i), name=name), [], {8: None})
+                  for i, name in enumerate(("The Golden", "Acu"), 1)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "levels.json"
+            path.write_text(json.dumps(levels), encoding="utf-8")
+            inputs = ["level The Golden", "level acu", "exit"]
+            with patch("sys.argv", ["program", str(path)]), redirect_stdout(io.StringIO()), \
+                    patch("builtins.input", side_effect=inputs) as ask:
+                console.main()
+        prompts = [call.args[0].strip() for call in ask.call_args_list]
+        self.assertEqual(prompts[1:], ["The Golden >", "Acu >"])
+
     def test_console_reads_download_and_switches_to_json(self):
         self.assertEqual(console.DEFAULT_FILE, dl.DATA_DIR / "levels.json")
         api = Mock()
@@ -46,19 +59,19 @@ class ExportTests(unittest.TestCase):
                 def commands():
                     yield "#2"
                     yield "#1"
-                    yield "викторы"
-                    yield "уровень"
+                    yield "victors"
+                    yield "level"
                     self.assertEqual(original_cache, (data / dl.CACHE_FILE).read_bytes())
                     api.get.side_effect = [page([], 0, 0), {"country": "Russia"}]
                     dl.main()
                     yield "#2"
-                    yield "выход"
+                    yield "exit"
 
                 with patch("builtins.input", side_effect=commands()):
                     console.main()
-                self.assertIn("записи ещё не скачаны", log.getvalue())
+                self.assertIn("Records have not been downloaded yet", log.getvalue())
                 self.assertIn("Player", log.getvalue())
-                self.assertIn("Викторов — 0", log.getvalue())
+                self.assertIn("Victors — 0", log.getvalue())
                 self.assertIn(str(path), log.getvalue())
                 self.assertFalse((data / dl.CACHE_FILE).exists())
 
@@ -115,7 +128,8 @@ class ExportTests(unittest.TestCase):
             with (output / "records.csv").open(encoding="utf-8-sig", newline="") as f:
                 rows = list(csv.DictReader(f, delimiter=";"))
             self.assertEqual(len(rows), 3)
-            self.assertEqual(rows[0]["Уровень"], "'=test;тест")
+            self.assertEqual(rows[0]["Level"], "'=test;тест")
+            self.assertEqual([r["Type"] for r in rows], ["Verification", "Completion", "Verification"])
 
     def test_links(self):
         youtube = "https://www.youtube.com/watch?v="

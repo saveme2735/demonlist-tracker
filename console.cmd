@@ -16,5 +16,8 @@ if not defined PYEXE set "PYEXE=python.exe"
 "%PYEXE%" "%~dp0console.py" %*
 :finish
 set "RESULT=%ERRORLEVEL%"
-if not "%RESULT%"=="0" pause
+if not "%RESULT%"=="0" (
+    echo Press any key to close...
+    pause >nul
+)
 exit /b %RESULT%

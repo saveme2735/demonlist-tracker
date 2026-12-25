@@ -62,7 +62,7 @@ class Importer:
 
     def level(self, gd_id, global_id, name, position):
         if not isinstance(gd_id, int) or gd_id < 1:
-            raise ValueError(f"Некорректный GD ID у уровня {name}")
+            raise ValueError(f"Invalid GD ID for level {name}")
         if gd_id not in self.levels:
             self.db.execute("""INSERT INTO levels(gd_id,global_id,name,position,first_seen)
                                VALUES(?,?,?,?,?)""", (gd_id, global_id, name, position, self.now))
@@ -72,7 +72,7 @@ class Importer:
             return
         old = self.levels[gd_id]
         if old["global_id"] != global_id:
-            raise ValueError(f"Несовместимые идентификаторы Global у GD ID {gd_id}")
+            raise ValueError(f"Conflicting Global IDs for GD ID {gd_id}")
         for key, value in (("name", name), ("position", position)):
             if old[key] != value:
                 self.event("level", gd_id, key, old[key], value)
@@ -123,7 +123,7 @@ class Importer:
             if entry.gd_id not in self.levels:
                 continue
             if not entry.remote or not entry.user or entry.user == "None":
-                raise ValueError("Запись без ID источника или ID игрока")
+                raise ValueError("Record is missing a source ID or player ID")
             oid = self.observe(entry)
             yield (entry.site, entry.remote, entry.gd_id, oid, entry.user, entry.name,
                    entry.percent, entry.kind, entry.video, video_key(entry.video),
@@ -135,7 +135,7 @@ class Importer:
 
     def exclude(self, key, ignore):
         if not key:
-            raise ValueError("Укажите ссылку на видео")
+            raise ValueError("Enter a video URL")
         if ignore:
             result = self.db.execute("INSERT OR IGNORE INTO excluded_videos VALUES(?)", (key,))
         else:

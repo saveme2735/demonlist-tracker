@@ -1,4 +1,4 @@
-"""Объединение выгрузок Global Demonlist, Pointercrate и AREDL в SQLite."""
+"""Merge Global Demonlist, Pointercrate and AREDL records into SQLite."""
 import argparse
 import hashlib
 import json
@@ -41,14 +41,14 @@ def import_global(store, root):
         levels = json.load(handle)
     if (not levels or len(levels) != len(catalog) or {l["id"] for l in levels} != set(catalog)
             or len({l["ingame_id"] for l in catalog.values()}) != len(levels)):
-        raise ValueError("Выгрузка Global не совпадает с каталогом. Завершите download.cmd.")
+        raise ValueError("The Global export does not match the catalog. Run download.cmd to completion.")
     positions = {}
-    print(f"Global — импорт {len(levels)} уровней…", flush=True)
+    print(f"Global levels to import — {len(levels)}", flush=True)
     for level in levels:
         item = catalog[level["id"]]
         gd = item["ingame_id"]
         if level["position"] != item["placement"] or level["name"] != item["name"]:
-            raise ValueError(f"Разные снимки Global для {gd}. Завершите download.cmd.")
+            raise ValueError(f"Global snapshots differ for GD ID {gd}. Run download.cmd to completion.")
         positions[gd] = level["position"]
         store.level(gd, level["id"], level["name"], level["position"])
         store.source_level(GLOBAL, level["id"], gd, item)
@@ -71,16 +71,16 @@ def import_external(store, root, site):
     folder = root / "sources" / site
     index = folder / "index.json.gz"
     if not index.is_file():
-        print(f"{LABEL[site]} — локальной выгрузки пока нет.")
+        print(f"{LABEL[site]} — no local export available yet.")
         return
     catalog = sources.read(index)
     if not catalog:
-        raise ValueError(f"Пустой каталог {site}")
+        raise ValueError(f"Empty catalog for {LABEL[site]}")
     items = [l for l in catalog if l["level_id"] in store.levels]
     if site == PC:
         positions = [l["position"] for l in catalog]
         if sorted(positions) != list(range(1, len(catalog) + 1)):
-            raise ValueError("В рейтинге Pointercrate пропущены или повторяются позиции.")
+            raise ValueError("The Pointercrate ranking has missing or duplicate positions.")
         store.positions("pointer_position", {l["level_id"]: l["position"] for l in items
                                              if 1 <= l["position"] <= 150})
     changed(store, root, index)
@@ -94,7 +94,7 @@ def import_external(store, root, site):
             continue
         level = sources.read(path)
         if level["level_id"] != item["level_id"] or level["id"] != item["id"]:
-            raise ValueError(f"Карточка {site} не совпадает со списком — {path.name}")
+            raise ValueError(f"Level details do not match the {LABEL[site]} list — {path.name}")
         meta = {k: v for k, v in level.items() if k not in ("records", "verifications")}
         store.source_level(site, level["id"], level["level_id"], meta)
         store.add(pointer_entries(level) if site == PC else aredl_entries(level))
@@ -104,17 +104,17 @@ def import_external(store, root, site):
             oid = store.origin.get((site, uid))
             if oid is not None:
                 store.profiles[oid]["country"] = ISO.get(code) if site == AREDL else code
-    print(f"{LABEL[site]} — прочитано карточек {loaded}/{len(items)}.", flush=True)
+    print(f"{LABEL[site]} — read {loaded}/{len(items)} levels.", flush=True)
 
 
 def report(db):
     for r in db.execute("""SELECT source, count(*) AS n, count(DISTINCT gd_id) AS levels
                            FROM confirmations GROUP BY source"""):
-        print(f"{LABEL[r['source']]} — {r['levels']} уровней с записями, {r['n']} подтверждений.")
+        print(f"{LABEL[r['source']]} — {r['levels']} levels with records, {r['n']} confirmations.")
     players = db.execute("SELECT count(*) FROM players WHERE redirect_to IS NULL").fetchone()[0]
     plays = db.execute("SELECT count(*) FROM achievements").fetchone()[0]
-    print(f"Игроков — {players}. Достижений с учётом прогресса — {plays}.", flush=True)
-    print("Спорных связей для проверки —", db.execute("SELECT count(*) FROM conflicts").fetchone()[0])
+    print(f"Players — {players}. Achievements including partial progress — {plays}.", flush=True)
+    print("Conflicting matches to review —", db.execute("SELECT count(*) FROM conflicts").fetchone()[0])
 
 
 def build(root, exclude=None, restore=None):
@@ -132,29 +132,29 @@ def build(root, exclude=None, restore=None):
         if exclude or restore:
             store.exclude(video_key(exclude or restore), bool(exclude))
         if store.changes:
-            print("Объединяю игроков и прохождения…", flush=True)
+            print("Merging players and records…", flush=True)
             store.resolve()
             if db.execute("PRAGMA foreign_key_check").fetchone():
-                raise ValueError("Нарушена целостность данных. Изменения отменены.")
+                raise ValueError("Data integrity check failed. Changes rolled back.")
         else:
-            print("Новых данных нет.")
+            print("No new data.")
         report(db)
-    print(f"База готова — {file}", flush=True)
+    print(f"Database ready — {file}", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     options = parser.add_mutually_exclusive_group()
-    options.add_argument("--offline", action="store_true", help="Использовать только локальные файлы")
-    options.add_argument("--refresh", action="store_true", help="Заново скачать данные всех сайтов")
-    options.add_argument("--exclude-video", metavar="URL", help="Исключить видео из сопоставления аккаунтов")
-    options.add_argument("--restore-video", metavar="URL", help="Вернуть видео в сопоставление")
+    options.add_argument("--offline", action="store_true", help="Use local files only")
+    options.add_argument("--refresh", action="store_true", help="Download fresh data from all sites")
+    options.add_argument("--exclude-video", metavar="URL", help="Ignore a video when matching accounts")
+    options.add_argument("--restore-video", metavar="URL", help="Use a previously excluded video for matching again")
     args = parser.parse_args()
     root = demonlist.DATA_DIR
     offline = args.offline or args.exclude_video or args.restore_video
     if not (root / demonlist.LEVELS_FILE).is_file() or not (root / demonlist.CATALOG_FILE).is_file():
         if offline:
-            raise ValueError("Сначала загрузите Global через download.cmd.")
+            raise ValueError("Run download.cmd first to download Global data.")
         demonlist.main([])
     elif args.refresh or (not offline and (root / demonlist.CACHE_FILE).exists()):
         demonlist.main(["--fresh"] if args.refresh else [])
@@ -163,9 +163,9 @@ def main():
             sources.collect_all(root, refresh=args.refresh)
             sources.collect_history(root)
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
-            print(f"Неполная загрузка — {exc}. Импортирую готовые карточки.", file=sys.stderr)
+            print(f"Download incomplete — {exc}. Importing available levels.", file=sys.stderr)
             build(root)
-            sys.exit("Повторите sync.cmd без параметров для продолжения.")
+            sys.exit("Run sync.cmd again without arguments to resume.")
     build(root, args.exclude_video, args.restore_video)
 
 
@@ -173,6 +173,6 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        sys.exit("Остановлено. Повторите sync.cmd для продолжения.")
+        sys.exit("Stopped. Run sync.cmd again to resume.")
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
-        sys.exit(f"Ошибка синхронизации — {exc}")
+        sys.exit(f"Sync failed — {exc}")

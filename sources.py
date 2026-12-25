@@ -1,4 +1,4 @@
-"""Публичные API AREDL и Pointercrate. Локальные снимки можно скачать повторно."""
+"""Download public AREDL and Pointercrate data and Global ranking history."""
 import argparse
 import gzip
 import http.client
@@ -39,7 +39,7 @@ class Client:
                 self.stop.wait(max(0, self.next_call - time.monotonic()))
                 self.next_call = time.monotonic() + self.interval
             if self.stop.is_set():
-                raise RuntimeError("Загрузка прервана")
+                raise RuntimeError("Download interrupted")
             if not hasattr(self.local, "conn"):
                 self.local.conn = http.client.HTTPSConnection(self.host, timeout=40)
             conn = self.local.conn
@@ -54,7 +54,7 @@ class Client:
                     with self.lock:
                         self.next_call = max(self.next_call, time.monotonic() + delay)
                         self.interval = min(2, self.interval * 1.3)
-                    print(f"{self.host} — пауза {delay} с по ограничению запросов.", flush=True)
+                    print(f"{self.host} — rate limit reached. Retrying in {delay} seconds.", flush=True)
                 if resp.status in (408, 429) or resp.status >= 500:
                     raise OSError(f"HTTP {resp.status}")
                 if resp.status == 404:
@@ -79,11 +79,11 @@ def pointer_list(client):
     while True:
         page = client.get(f"/api/v2/demons/listed/?limit=100&after={after}")
         if not isinstance(page, list):
-            raise ValueError("Неверный формат списка Pointercrate")
+            raise ValueError("Invalid Pointercrate list format")
         if not page:
             break
         if page[0]["position"] <= after:
-            raise ValueError("Повтор страницы списка Pointercrate")
+            raise ValueError("Pointercrate returned a repeated page")
         levels.extend(page)
         after = page[-1]["position"]
         if len(page) < 100:
@@ -108,7 +108,7 @@ def aredl_records(client, path):
                     return rows
                 break
             page += 1
-    raise ValueError(f"Не сошёлся счётчик записей AREDL — {path}")
+    raise ValueError(f"AREDL record count mismatch — {path}")
 
 
 def save(path, obj):
@@ -125,7 +125,7 @@ def read(path):
 
 def detail_file(folder, key):
     if not re.fullmatch(r"[a-f0-9-]+", str(key)):
-        raise ValueError("Некорректный ID источника")
+        raise ValueError("Invalid source ID")
     return folder / f"{key}.json.gz"
 
 
@@ -138,13 +138,13 @@ def fetch_level(client, site, folder, level, generation):
         path = f"/v2/api/aredl/levels/{key}"
         detail = client.get(path)
         if not isinstance(detail.get("verifications"), list):
-            raise ValueError("Отсутствует список верификаций AREDL")
+            raise ValueError("AREDL verification list is missing")
         detail["records"] = aredl_records(client, path)
     else:
         detail = client.get(f"/api/v2/demons/{key}/")["data"]
     if (detail["id"] != key or detail["level_id"] != level["level_id"]
             or not isinstance(detail["records"], list)):
-        raise ValueError(f"Не совпала карточка {site} {key}")
+        raise ValueError(f"Unexpected level details for {site} {key}")
     save(target, detail)
 
 
@@ -170,10 +170,10 @@ def verifier_flags(client, folder, site, items, generation):
             known.update(r["player"]["id"] for r in detail["records"] if "nationality" in r)
     flags = {}
     missing = sorted(verifiers - known)
-    print(f"{site} — уточняю страны {len(missing)} верификаторов.", flush=True)
+    print(f"{site}  ·  Verifier profiles to check for country flags — {len(missing)}", flush=True)
     for uid in missing:
         if not re.fullmatch(r"[a-f0-9-]+", str(uid)):
-            raise ValueError("Некорректный ID верификатора")
+            raise ValueError("Invalid verifier ID")
         try:
             if aredl:
                 country = client.get(f"/v2/api/users/{uid}").get("country")
@@ -195,11 +195,11 @@ def collect(site, allowed, root, refresh=False, stop=None):
     if refresh or not index.exists():
         catalog = client.get("/v2/api/aredl/levels") if aredl else pointer_list(client)
         if not isinstance(catalog, list) or not catalog or not any(x["level_id"] in allowed for x in catalog):
-            raise ValueError(f"Пустой или некорректный каталог {site}")
+            raise ValueError(f"Empty or invalid catalog for {site}")
         save(index, catalog)
     generation = index.stat().st_mtime_ns
     items = [i for i in read(index) if i["level_id"] in allowed]
-    print(f"{site} — {len(items)} карточек с GD ID из Global.", flush=True)
+    print(f"{site} — {len(items)} levels with GD IDs listed on Global.", flush=True)
     errors = []
     pool = ThreadPoolExecutor(max_workers=4 if aredl else 2)
     try:
@@ -213,16 +213,16 @@ def collect(site, allowed, root, refresh=False, stop=None):
                 errors.append(tasks[task]["id"])
                 print(f"{site} {tasks[task]['name']} — {exc}", flush=True)
                 if len(errors) >= 15:
-                    raise RuntimeError(f"Слишком много ошибок {site}") from exc
+                    raise RuntimeError(f"Too many errors from {site}") from exc
             if n % 50 == 0 or n == len(items):
-                print(f"{site} — {n}/{len(items)}, ошибок {len(errors)}", flush=True)
+                print(f"{site} — {n}/{len(items)}, errors {len(errors)}", flush=True)
     except BaseException:
         client.stop.set()
         raise
     finally:
         pool.shutdown(wait=True)
     if errors:
-        raise RuntimeError(f"{site} — повторите загрузку для {len(errors)} карточек.")
+        raise RuntimeError(f"{site} — retry the download for {len(errors)} levels.")
     verifier_flags(client, folder, site, items, generation)
 
 
@@ -251,13 +251,13 @@ def collect_history(root):
             levels = api.get("/level/classic/time_machine/get", date=date)["levels"]
             save(path, {"date": date, "levels": levels})
             if n % 50 == 0 or n == len(dates):
-                print(f"Архив Global — {n}/{len(dates)}", flush=True)
+                print(f"Global archive — {n}/{len(dates)}", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", choices=(*SITES, "history"))
-    parser.add_argument("--refresh", action="store_true", help="Обновить ранее скачанные карточки")
+    parser.add_argument("--refresh", action="store_true", help="Refresh previously downloaded level data")
     args = parser.parse_args()
     if args.site == "history":
         collect_history(ROOT)
